@@ -106,10 +106,6 @@ static int an7581_slic_probe(struct platform_device *pdev)
 	mutex_init(&slic->lock);
 	init_waitqueue_head(&slic->hook_wait);
 
-	slic->zsi = an7581_zsi_get(&pdev->dev, "airoha,zsi");
-	if (!slic->zsi)
-		return -EPROBE_DEFER;
-
 	slic->bus_slot = bus_slot;
 	slic->tx_shift = tx_shift;
 	if (pdev->dev.of_node &&
@@ -120,10 +116,26 @@ static int an7581_slic_probe(struct platform_device *pdev)
 	    of_property_read_bool(pdev->dev.of_node, "airoha,no-zsi-tx-shift"))
 		slic->tx_shift = false;
 
+	if (pdev->dev.of_node &&
+	    of_device_is_compatible(pdev->dev.of_node, "maxlinear,pef32001")) {
+		ret = an7581_slic_pef32001_probe(slic);
+		if (ret)
+			return ret;
+
+		slic->type = AN7581_SLIC_PEF32001;
+		slic->ops = an7581_slic_pef32001_ops();
+		platform_set_drvdata(pdev, slic);
+		an7581_slic_dev = slic;
+		return 0;
+	}
+
+	slic->zsi = an7581_zsi_get(&pdev->dev, "airoha,zsi");
+	if (!slic->zsi)
+		return -EPROBE_DEFER;
+
 	if (!strcmp(transport, "CSI")) {
-		ret = an7581_slic_pef32001_detect(slic);
-		dev_info(&pdev->dev, "pef32001 unsupported\n");
-		return ret ? ret : -EOPNOTSUPP;
+		dev_err(&pdev->dev, "CSI transport requires a maxlinear,pef32001 node\n");
+		return -ENODEV;
 	}
 
 	if (strcmp(transport, "ZSI")) {
@@ -182,12 +194,16 @@ static void an7581_slic_remove(struct platform_device *pdev)
 		return;
 
 	an7581_slic_dev = NULL;
-	an7581_slic_zarlink_remove(slic);
+	if (slic->type == AN7581_SLIC_PEF32001)
+		an7581_slic_pef32001_remove(slic);
+	else
+		an7581_slic_zarlink_remove(slic);
 }
 
 static const struct of_device_id an7581_slic_of_match[] = {
 	{ .compatible = "fiberhome,hg5582a-le9641" },
 	{ .compatible = "microsemi,le9641" },
+	{ .compatible = "maxlinear,pef32001" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, an7581_slic_of_match);
@@ -211,6 +227,8 @@ static int __init an7581_slic_init(void)
 	np = of_find_compatible_node(NULL, NULL, "fiberhome,hg5582a-le9641");
 	if (!np)
 		np = of_find_compatible_node(NULL, NULL, "microsemi,le9641");
+	if (!np)
+		np = of_find_compatible_node(NULL, NULL, "maxlinear,pef32001");
 	if (np) {
 		of_node_put(np);
 	} else {

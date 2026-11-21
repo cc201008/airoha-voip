@@ -51,8 +51,14 @@ define KernelPackage/an7581-slic
 endef
 
 define KernelPackage/an7581-slic/description
- Single AN7581 SLIC module.  Zarlink Le9641 is supported; Le9642 and
- PEF32001 backend entries are reserved.  Exposes /proc/an7581-slic.
+ Single AN7581 SLIC module.  Zarlink Le9641 and the Lantiq/MaxLinear
+ PEF32001 (CSI) are supported; Le9642 is reserved.  Exposes
+ /proc/an7581-slic.
+endef
+
+define KernelPackage/an7581-slic/install
+	$(INSTALL_DIR) $(1)/lib/firmware
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/DXS_BBD_IBB12.bin $(1)/lib/firmware/
 endef
 
 define KernelPackage/an7581-fxs

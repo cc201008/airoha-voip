@@ -10,6 +10,9 @@
 #include "an7581_zsi.h"
 #include "fxs.h"
 
+struct gpio_desc;
+struct regmap;
+
 #define AN7581_SLIC_DRV_NAME	"an7581-slic"
 
 enum an7581_slic_type {
@@ -22,6 +25,12 @@ enum an7581_slic_type {
 struct an7581_slic {
 	struct device *dev;
 	struct an7581_zsi *zsi;
+	void __iomem *pef_base;
+	struct regmap *pef_np_scu;
+	struct regmap *pef_chip_scu;
+	struct gpio_desc *pef_reset;
+	unsigned int pef_reset_ms;
+	bool pef_ready;
 	struct mutex lock;
 	u8 rcn;
 	u8 pcn;
@@ -55,7 +64,9 @@ int an7581_slic_zarlink_probe(struct an7581_slic *slic);
 void an7581_slic_zarlink_remove(struct an7581_slic *slic);
 const struct fxs_slic_ops *an7581_slic_zarlink_ops(void);
 
-int an7581_slic_pef32001_detect(struct an7581_slic *slic);
+int an7581_slic_pef32001_probe(struct an7581_slic *slic);
+void an7581_slic_pef32001_remove(struct an7581_slic *slic);
+const struct fxs_slic_ops *an7581_slic_pef32001_ops(void);
 
 const struct fxs_slic_ops *an7581_slic_get_ops(void **priv);
 void an7581_slic_put(void);

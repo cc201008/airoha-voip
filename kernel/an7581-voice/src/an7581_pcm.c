@@ -679,8 +679,10 @@ static int an7581_pcm_clock_init(struct an7581_pcm *pcm)
 					 CHIP_SCU_PCM_CLK_BIT);
 		if (ret)
 			return ret;
-		ret = regmap_write(pcm->chip_scu, CHIP_SCU_PINMUX,
-				   CHIP_SCU_PINMUX_PCM_VAL);
+		/* Preserve the PCM-SPI/CSI pinmux bits owned by the SLIC. */
+		ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PINMUX,
+					 CHIP_SCU_PINMUX_PCM_VAL,
+					 CHIP_SCU_PINMUX_PCM_VAL);
 		if (ret)
 			return ret;
 		ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PCM_GATE,
