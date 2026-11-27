@@ -11,6 +11,8 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/fs.h>
+#include <linux/kmod.h>
+#include <linux/of.h>
 #include <linux/poll.h>
 
 #include "fxs.h"
@@ -75,6 +77,27 @@ static char *line_name = "line1";
 module_param(line_name, charp, 0444);
 MODULE_PARM_DESC(line_name, "FXS line name exposed through fxs-core");
 
+static const char *an7581_slic_module_name(void)
+{
+	struct device_node *np;
+
+	np = of_find_compatible_node(NULL, NULL, "maxlinear,pef32001");
+	if (np) {
+		of_node_put(np);
+		return "an7581-slic-pef32001";
+	}
+
+	np = of_find_compatible_node(NULL, NULL, "fiberhome,hg5582a-le9641");
+	if (!np)
+		np = of_find_compatible_node(NULL, NULL, "microsemi,le9641");
+	if (np) {
+		of_node_put(np);
+		return "an7581-slic-le9641";
+	}
+
+	return NULL;
+}
+
 static struct fxs_line *an7581_line;
 static an7581_get_ops_fn an7581_get_ops;
 static an7581_put_ops_fn an7581_put_ops;
@@ -84,6 +107,7 @@ static void *an7581_put_sym;
 static int __init an7581_fxs_init(void)
 {
 	const struct fxs_slic_ops *slic_ops;
+	const char *slic_module;
 	void *slic_priv = NULL;
 	const char *backend;
 	bool got_ops = false;
@@ -91,6 +115,19 @@ static int __init an7581_fxs_init(void)
 
 	if (!an7581_pcm_fxs_ready())
 		return -ENODEV;
+
+	/*
+	 * The SLIC backend is an alternative module selected by the board
+	 * device tree.  Ask modprobe for it here so that an7581-fxs remains
+	 * the only modules.d entry and brings up its own SLIC dependency.
+	 */
+	slic_module = an7581_slic_module_name();
+	if (slic_module) {
+		ret = request_module(slic_module);
+		if (ret)
+			pr_warn("an7581-fxs: request_module(%s) failed: %d\n",
+				slic_module, ret);
+	}
 
 	an7581_get_sym = symbol_get(an7581_slic_pef32001_get_ops);
 	if (an7581_get_sym) {
