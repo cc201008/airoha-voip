@@ -854,6 +854,20 @@ static int pef_calibrate(struct an7581_slic *slic)
 	ret = pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
 	if (ret)
 		return ret;
+
+	/* Drain the active-mode transition event before starting calibration. */
+	msleep(50);
+	for (;;) {
+		ret = pef_mbx_read(slic, msg, ARRAY_SIZE(msg), &nwords);
+		if (ret == -EAGAIN || !nwords)
+			break;
+		if (ret)
+			break;
+		if (pef_is_event(msg[0]))
+			pef_handle_event(slic, msg, nwords);
+	}
+	slic->calib_done = false;
+
 	ret = pef_opmode_set(slic, DXS_OPMODE_CALIBRATE);
 	if (ret)
 		return ret;
