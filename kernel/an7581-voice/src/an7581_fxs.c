@@ -17,15 +17,16 @@
 
 #include "an7581_pcm.h"
 
-/* The two SLIC backends are alternative modules.  Weak references let the
- * FXS provider load with whichever one the board selected.
+/* The two SLIC backends are alternative modules.  Resolve whichever one
+ * was loaded at runtime so the FXS provider has no hard dependency on both.
  */
-extern const struct fxs_slic_ops *an7581_slic_le9641_get_ops(void **priv)
-	__attribute__((weak));
-extern void an7581_slic_le9641_put(void) __attribute__((weak));
-extern const struct fxs_slic_ops *an7581_slic_pef32001_get_ops(void **priv)
-	__attribute__((weak));
-extern void an7581_slic_pef32001_put(void) __attribute__((weak));
+extern const struct fxs_slic_ops *an7581_slic_le9641_get_ops(void **priv);
+extern void an7581_slic_le9641_put(void);
+extern const struct fxs_slic_ops *an7581_slic_pef32001_get_ops(void **priv);
+extern void an7581_slic_pef32001_put(void);
+
+typedef const struct fxs_slic_ops *(*an7581_get_ops_fn)(void **priv);
+typedef void (*an7581_put_ops_fn)(void);
 
 static int an7581_pcm_open(struct fxs_line *line, struct file *file)
 {
@@ -75,55 +76,80 @@ module_param(line_name, charp, 0444);
 MODULE_PARM_DESC(line_name, "FXS line name exposed through fxs-core");
 
 static struct fxs_line *an7581_line;
-static void (*an7581_slic_put_fn)(void);
+static an7581_get_ops_fn an7581_get_ops;
+static an7581_put_ops_fn an7581_put_ops;
+static void *an7581_get_sym;
+static void *an7581_put_sym;
 
 static int __init an7581_fxs_init(void)
 {
-	const struct fxs_slic_ops *slic_ops = NULL;
+	const struct fxs_slic_ops *slic_ops;
 	void *slic_priv = NULL;
-	const char *backend = NULL;
+	const char *backend;
+	int ret;
 
 	if (!an7581_pcm_fxs_ready())
 		return -ENODEV;
 
-	if (an7581_slic_pef32001_get_ops) {
-		slic_ops = an7581_slic_pef32001_get_ops(&slic_priv);
-		an7581_slic_put_fn = an7581_slic_pef32001_put;
+	an7581_get_sym = symbol_get(an7581_slic_pef32001_get_ops);
+	if (an7581_get_sym) {
+		an7581_get_ops = (an7581_get_ops_fn)an7581_get_sym;
+		an7581_put_sym = symbol_get(an7581_slic_pef32001_put);
+		an7581_put_ops = (an7581_put_ops_fn)an7581_put_sym;
 		backend = "PEF32001";
-	} else if (an7581_slic_le9641_get_ops) {
-		slic_ops = an7581_slic_le9641_get_ops(&slic_priv);
-		an7581_slic_put_fn = an7581_slic_le9641_put;
-		backend = "Le9641";
+	} else {
+		an7581_get_sym = symbol_get(an7581_slic_le9641_get_ops);
+		if (an7581_get_sym) {
+			an7581_get_ops = (an7581_get_ops_fn)an7581_get_sym;
+			an7581_put_sym = symbol_get(an7581_slic_le9641_put);
+			an7581_put_ops = (an7581_put_ops_fn)an7581_put_sym;
+			backend = "Le9641";
+		}
 	}
 
-	if (!slic_ops) {
+	if (!an7581_get_ops) {
 		pr_err("an7581-fxs: no SLIC module loaded\n");
 		return -ENODEV;
 	}
+
+	slic_ops = an7581_get_ops(&slic_priv);
 	if (IS_ERR(slic_ops)) {
 		pr_err("an7581-fxs: no SLIC ops\n");
-		return PTR_ERR(slic_ops);
+		ret = PTR_ERR(slic_ops);
+		goto err_put;
 	}
 
 	an7581_line = fxs_register_line(NULL, line_name, THIS_MODULE,
 					slic_ops, slic_priv,
 					&an7581_pcm_ops, NULL);
 	if (IS_ERR(an7581_line)) {
-		if (an7581_slic_put_fn)
-			an7581_slic_put_fn();
-		return PTR_ERR(an7581_line);
+		ret = PTR_ERR(an7581_line);
+		goto err_put;
 	}
 
 	pr_info("an7581-fxs: %s line (%s backend)\n", line_name, backend);
 	return 0;
+
+err_put:
+	if (an7581_put_ops)
+		an7581_put_ops();
+	if (an7581_put_sym)
+		symbol_put_addr(an7581_put_sym);
+	if (an7581_get_sym)
+		symbol_put_addr(an7581_get_sym);
+	return ret;
 }
 
 static void __exit an7581_fxs_exit(void)
 {
 	fxs_unregister_line(an7581_line);
 	an7581_line = NULL;
-	if (an7581_slic_put_fn)
-		an7581_slic_put_fn();
+	if (an7581_put_ops)
+		an7581_put_ops();
+	if (an7581_put_sym)
+		symbol_put_addr(an7581_put_sym);
+	if (an7581_get_sym)
+		symbol_put_addr(an7581_get_sym);
 }
 
 module_init(an7581_fxs_init);
