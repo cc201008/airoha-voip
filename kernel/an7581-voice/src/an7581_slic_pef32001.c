@@ -29,23 +29,9 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
+#include "an7581_csi.h"
 #include "an7581_pcm.h"
 #include "an7581_slic.h"
-
-/* PCM-SPI / CSI wrapper (same layout as the ZSI wrapper). */
-#define PEF_CSI_CFG		0x00
-#define PEF_CSI_TXRX		0x04
-#define PEF_CSI_CTL		0x08
-#define PEF_CSI_RX		0x0c
-#define PEF_CSI_EN		0x10
-
-#define PEF_CSI_CTL_READ	BIT(0)
-#define PEF_CSI_CTL_TX_ACK	BIT(1)
-#define PEF_CSI_CTL_RX_RDY	BIT(2)
-
-#define PEF_CSI_CFG_MASK	0xe0ffffefu
-#define PEF_CSI_CFG_VAL	0x0f000010u
-#define PEF_CSI_EN_VAL		0x19
 
 /* NP SCU (scuclk) and chip SCU registers. */
 #define PEF_NP_SCU_IFACE_MODE	0x094
@@ -135,10 +121,6 @@
 #define PEF_CMD_TIMEOUT_MS	200
 #define PEF_MBX_MAX_BYTES	64
 
-static unsigned int gap_us = 1000;
-module_param(gap_us, uint, 0644);
-MODULE_PARM_DESC(gap_us, "delay between DXS wrapper bytes in microseconds");
-
 static unsigned int reset_interval_ms = 10;
 module_param(reset_interval_ms, uint, 0644);
 MODULE_PARM_DESC(reset_interval_ms, "PEF32001 reset pulse length in milliseconds");
@@ -169,104 +151,13 @@ MODULE_PARM_DESC(reset_pcm, "also pulse the SCU PCM reset while probing the PEF"
 
 static struct an7581_slic *pef_slic;
 
-static int pef_csi_wait(struct an7581_slic *slic, u32 bit)
-{
-	void __iomem *base = slic->pef_base;
-	unsigned int i;
-
-	for (i = 0; i < 20000; i++) {
-		if (readl(base + PEF_CSI_CTL) & bit)
-			return 0;
-		udelay(1);
-	}
-
-	return -ETIMEDOUT;
-}
-
-static int pef_csi_write(struct an7581_slic *slic, u8 cmd0, u8 cmd1,
-			 const void *buf, size_t len)
-{
-	void __iomem *base = slic->pef_base;
-	const u8 *p = buf;
-	size_t i;
-	u32 ctl;
-	int ret;
-
-	writel(cmd0, base + PEF_CSI_TXRX);
-	ret = pef_csi_wait(slic, PEF_CSI_CTL_TX_ACK);
-	if (ret)
-		return ret;
-	ctl = readl(base + PEF_CSI_CTL);
-	writel(ctl | PEF_CSI_CTL_TX_ACK, base + PEF_CSI_CTL);
-	usleep_range(gap_us, gap_us + 100);
-
-	writel(cmd1, base + PEF_CSI_TXRX);
-	ret = pef_csi_wait(slic, PEF_CSI_CTL_TX_ACK);
-	if (ret)
-		return ret;
-	ctl = readl(base + PEF_CSI_CTL);
-	writel(ctl | PEF_CSI_CTL_TX_ACK, base + PEF_CSI_CTL);
-	usleep_range(gap_us, gap_us + 100);
-
-	for (i = 0; i < len; i++) {
-		writel(p[i], base + PEF_CSI_TXRX);
-		ret = pef_csi_wait(slic, PEF_CSI_CTL_TX_ACK);
-		if (ret)
-			return ret;
-		ctl = readl(base + PEF_CSI_CTL);
-		writel(ctl | PEF_CSI_CTL_TX_ACK, base + PEF_CSI_CTL);
-		usleep_range(gap_us, gap_us + 100);
-	}
-
-	return 0;
-}
-
-static int pef_csi_read(struct an7581_slic *slic, u8 cmd0, u8 cmd1,
-			void *buf, size_t len)
-{
-	void __iomem *base = slic->pef_base;
-	u8 *p = buf;
-	size_t i;
-	u32 ctl;
-	int ret;
-
-	writel(cmd0, base + PEF_CSI_TXRX);
-	ret = pef_csi_wait(slic, PEF_CSI_CTL_TX_ACK);
-	if (ret)
-		return ret;
-	ctl = readl(base + PEF_CSI_CTL);
-	writel(ctl | PEF_CSI_CTL_TX_ACK, base + PEF_CSI_CTL);
-	usleep_range(gap_us, gap_us + 100);
-
-	writel(cmd1, base + PEF_CSI_TXRX);
-	ret = pef_csi_wait(slic, PEF_CSI_CTL_TX_ACK);
-	if (ret)
-		return ret;
-	ctl = readl(base + PEF_CSI_CTL);
-	writel(ctl | PEF_CSI_CTL_TX_ACK, base + PEF_CSI_CTL);
-	usleep_range(gap_us, gap_us + 100);
-
-	for (i = 0; i < len; i++) {
-		ctl = readl(base + PEF_CSI_CTL);
-		writel(ctl | PEF_CSI_CTL_READ, base + PEF_CSI_CTL);
-		ret = pef_csi_wait(slic, PEF_CSI_CTL_RX_RDY);
-		if (ret)
-			return ret;
-		p[i] = readl(base + PEF_CSI_RX) & 0xff;
-		ctl = readl(base + PEF_CSI_CTL);
-		writel(ctl | PEF_CSI_CTL_RX_RDY, base + PEF_CSI_CTL);
-		usleep_range(gap_us, gap_us + 100);
-	}
-
-	return 0;
-}
-
 static int pef_reg_read16(struct an7581_slic *slic, u8 reg, u16 *val)
 {
 	u8 buf[2];
 	int ret;
 
-	ret = pef_csi_read(slic, DXS_SPI_HDR_READ, reg, buf, sizeof(buf));
+	ret = an7581_csi_read(slic->csi, DXS_SPI_HDR_READ, reg, buf,
+			      sizeof(buf));
 	if (ret)
 		return ret;
 	*val = get_unaligned_be16(buf);
@@ -278,7 +169,8 @@ static int pef_reg_write16(struct an7581_slic *slic, u8 reg, u16 val)
 	u8 buf[2];
 
 	put_unaligned_be16(val, buf);
-	return pef_csi_write(slic, DXS_SPI_HDR_WRITE, reg, buf, sizeof(buf));
+	return an7581_csi_write(slic->csi, DXS_SPI_HDR_WRITE, reg, buf,
+				sizeof(buf));
 }
 
 static int pef_dxs_spi_setup(struct an7581_slic *slic)
@@ -337,8 +229,8 @@ static int pef_mbx_write_bytes(struct an7581_slic *slic, const u8 *buf,
 	if (ret)
 		return ret;
 
-	return pef_csi_write(slic, DXS_SPI_HDR_WRITE, DXS_HOST_DATA,
-			     buf, len);
+	return an7581_csi_write(slic->csi, DXS_SPI_HDR_WRITE, DXS_HOST_DATA,
+				buf, len);
 }
 
 static int pef_mbx_read(struct an7581_slic *slic, u32 *words,
@@ -361,8 +253,8 @@ static int pef_mbx_read(struct an7581_slic *slic, u32 *words,
 	if (n16 / 2 > max_words)
 		n16 = max_words * 2;
 
-	ret = pef_csi_read(slic, DXS_SPI_HDR_READ, DXS_HOST_DATA, buf,
-			   n16 * 2);
+	ret = an7581_csi_read(slic->csi, DXS_SPI_HDR_READ, DXS_HOST_DATA, buf,
+			      n16 * 2);
 	if (ret)
 		return ret;
 
@@ -897,8 +789,6 @@ static int pef_calibrate(struct an7581_slic *slic)
 
 static int pef_hw_init(struct an7581_slic *slic)
 {
-	void __iomem *base = slic->pef_base;
-	u32 val;
 	int ret;
 
 	if (slic->pef_reset) {
@@ -930,11 +820,9 @@ static int pef_hw_init(struct an7581_slic *slic)
 			return ret;
 	}
 
-	val = readl(base + PEF_CSI_CFG);
-	writel((val & PEF_CSI_CFG_MASK) | PEF_CSI_CFG_VAL,
-	       base + PEF_CSI_CFG);
-	writel(readl(base + PEF_CSI_EN) | PEF_CSI_EN_VAL,
-	       base + PEF_CSI_EN);
+	ret = an7581_csi_enable(slic->csi);
+	if (ret)
+		return ret;
 
 	if (slic->pef_np_scu) {
 		regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
@@ -963,11 +851,9 @@ static int pef_hw_init(struct an7581_slic *slic)
 		}
 	}
 
-	val = readl(base + PEF_CSI_CFG);
-	writel((val & PEF_CSI_CFG_MASK) | PEF_CSI_CFG_VAL,
-	       base + PEF_CSI_CFG);
-	writel(readl(base + PEF_CSI_EN) | PEF_CSI_EN_VAL,
-	       base + PEF_CSI_EN);
+	ret = an7581_csi_enable(slic->csi);
+	if (ret)
+		return ret;
 
 	ret = pef_dxs_spi_setup(slic);
 	if (ret)
@@ -996,11 +882,9 @@ static int pef_probe(struct an7581_slic *slic)
 	if (!an7581_pcm_fxs_ready())
 		return -EPROBE_DEFER;
 
-	slic->pef_base = devm_platform_ioremap_resource_byname(pdev, "csi");
-	if (IS_ERR(slic->pef_base))
-		slic->pef_base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(slic->pef_base))
-		return PTR_ERR(slic->pef_base);
+	slic->csi = an7581_csi_get(slic->dev, "csi");
+	if (IS_ERR(slic->csi))
+		return PTR_ERR(slic->csi);
 
 	slic->pef_np_scu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
 							   "airoha,scu");
@@ -1045,6 +929,8 @@ static void pef_remove(struct an7581_slic *slic)
 	slic->ring_on = false;
 	cancel_delayed_work_sync(&slic->ring_work);
 	cancel_delayed_work_sync(&slic->hook_work);
+	an7581_csi_put(slic->csi);
+	slic->csi = NULL;
 	if (pef_slic == slic)
 		pef_slic = NULL;
 }

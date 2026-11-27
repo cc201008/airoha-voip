@@ -10,6 +10,7 @@
 #include "an7581_zsi.h"
 #include "fxs.h"
 
+struct an7581_csi;
 struct gpio_desc;
 struct regmap;
 
@@ -25,7 +26,7 @@ enum an7581_slic_type {
 struct an7581_slic {
 	struct device *dev;
 	struct an7581_zsi *zsi;
-	void __iomem *pef_base;
+	struct an7581_csi *csi;
 	struct regmap *pef_np_scu;
 	struct regmap *pef_chip_scu;
 	struct gpio_desc *pef_reset;

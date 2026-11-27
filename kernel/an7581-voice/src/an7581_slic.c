@@ -16,6 +16,20 @@
 
 #include "an7581_slic.h"
 
+#if defined(AN7581_SLIC_BUILD_LE9641)
+#define an7581_slic_get_ops an7581_slic_le9641_get_ops
+#define an7581_slic_put an7581_slic_le9641_put
+#define SLIC_DRV_NAME "an7581-slic-le9641"
+#define AN7581_SLIC_BACKEND_NAME "Le9641"
+#elif defined(AN7581_SLIC_BUILD_PEF32001)
+#define an7581_slic_get_ops an7581_slic_pef32001_get_ops
+#define an7581_slic_put an7581_slic_pef32001_put
+#define SLIC_DRV_NAME "an7581-slic-pef32001"
+#define AN7581_SLIC_BACKEND_NAME "PEF32001"
+#else
+#error "define AN7581_SLIC_BUILD_LE9641 or AN7581_SLIC_BUILD_PEF32001"
+#endif
+
 static char *slic_type = "auto";
 module_param(slic_type, charp, 0444);
 MODULE_PARM_DESC(slic_type, "SLIC type: auto, le9641, le9642, pef32001");
@@ -32,6 +46,7 @@ static bool tx_shift = true;
 module_param(tx_shift, bool, 0644);
 MODULE_PARM_DESC(tx_shift, "shift the ZSI transmit slot down by one slot");
 
+#ifdef AN7581_SLIC_BUILD_LE9641
 static const struct an7581_slic_backend an7581_slic_backends[] = {
 	{
 		.name = "le9641",
@@ -45,15 +60,7 @@ static const struct an7581_slic_backend an7581_slic_backends[] = {
 		.type = AN7581_SLIC_LE9642,
 		.supported = false,
 	},
-	{
-		.name = "pef32001",
-		.transport = "CSI",
-		.type = AN7581_SLIC_PEF32001,
-		.supported = false,
-	},
 };
-
-static struct an7581_slic *an7581_slic_dev;
 
 static const struct an7581_slic_backend *
 an7581_slic_lookup(enum an7581_slic_type type)
@@ -67,6 +74,9 @@ an7581_slic_lookup(enum an7581_slic_type type)
 
 	return NULL;
 }
+#endif
+
+static struct an7581_slic *an7581_slic_dev;
 
 const struct fxs_slic_ops *an7581_slic_get_ops(void **priv)
 {
@@ -93,7 +103,9 @@ EXPORT_SYMBOL_GPL(an7581_slic_put);
 
 static int an7581_slic_probe(struct platform_device *pdev)
 {
+#ifdef AN7581_SLIC_BUILD_LE9641
 	const struct an7581_slic_backend *backend;
+#endif
 	struct an7581_slic *slic;
 	u32 slots[2];
 	int ret;
@@ -116,19 +128,20 @@ static int an7581_slic_probe(struct platform_device *pdev)
 	    of_property_read_bool(pdev->dev.of_node, "airoha,no-zsi-tx-shift"))
 		slic->tx_shift = false;
 
-	if (pdev->dev.of_node &&
-	    of_device_is_compatible(pdev->dev.of_node, "maxlinear,pef32001")) {
-		ret = an7581_slic_pef32001_probe(slic);
-		if (ret)
-			return ret;
+#ifdef AN7581_SLIC_BUILD_PEF32001
+	if (!of_device_is_compatible(pdev->dev.of_node, "maxlinear,pef32001"))
+		return -ENODEV;
 
-		slic->type = AN7581_SLIC_PEF32001;
-		slic->ops = an7581_slic_pef32001_ops();
-		platform_set_drvdata(pdev, slic);
-		an7581_slic_dev = slic;
-		return 0;
-	}
+	ret = an7581_slic_pef32001_probe(slic);
+	if (ret)
+		return ret;
 
+	slic->type = AN7581_SLIC_PEF32001;
+	slic->ops = an7581_slic_pef32001_ops();
+	platform_set_drvdata(pdev, slic);
+	an7581_slic_dev = slic;
+	return 0;
+#else
 	slic->zsi = an7581_zsi_get(&pdev->dev, "airoha,zsi");
 	if (!slic->zsi)
 		return -EPROBE_DEFER;
@@ -184,6 +197,7 @@ static int an7581_slic_probe(struct platform_device *pdev)
 	an7581_slic_dev = slic;
 
 	return 0;
+#endif
 }
 
 static void an7581_slic_remove(struct platform_device *pdev)
@@ -194,16 +208,24 @@ static void an7581_slic_remove(struct platform_device *pdev)
 		return;
 
 	an7581_slic_dev = NULL;
+#ifdef AN7581_SLIC_BUILD_PEF32001
 	if (slic->type == AN7581_SLIC_PEF32001)
 		an7581_slic_pef32001_remove(slic);
-	else
+#endif
+#ifdef AN7581_SLIC_BUILD_LE9641
+	if (slic->type != AN7581_SLIC_PEF32001)
 		an7581_slic_zarlink_remove(slic);
+#endif
 }
 
 static const struct of_device_id an7581_slic_of_match[] = {
+#ifdef AN7581_SLIC_BUILD_LE9641
 	{ .compatible = "fiberhome,hg5582a-le9641" },
 	{ .compatible = "microsemi,le9641" },
+#endif
+#ifdef AN7581_SLIC_BUILD_PEF32001
 	{ .compatible = "maxlinear,pef32001" },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, an7581_slic_of_match);
@@ -212,7 +234,7 @@ static struct platform_driver an7581_slic_driver = {
 	.probe = an7581_slic_probe,
 	.remove = an7581_slic_remove,
 	.driver = {
-		.name = AN7581_SLIC_DRV_NAME,
+		.name = SLIC_DRV_NAME,
 		.of_match_table = an7581_slic_of_match,
 	},
 };
@@ -224,16 +246,18 @@ static int __init an7581_slic_init(void)
 	struct device_node *np;
 	int ret;
 
+#ifdef AN7581_SLIC_BUILD_LE9641
 	np = of_find_compatible_node(NULL, NULL, "fiberhome,hg5582a-le9641");
 	if (!np)
 		np = of_find_compatible_node(NULL, NULL, "microsemi,le9641");
-	if (!np)
-		np = of_find_compatible_node(NULL, NULL, "maxlinear,pef32001");
+#else
+	np = of_find_compatible_node(NULL, NULL, "maxlinear,pef32001");
+#endif
 	if (np) {
 		of_node_put(np);
 	} else {
 		an7581_slic_fallback = platform_device_register_simple(
-			AN7581_SLIC_DRV_NAME, -1, NULL, 0);
+			SLIC_DRV_NAME, -1, NULL, 0);
 		if (IS_ERR(an7581_slic_fallback))
 			return PTR_ERR(an7581_slic_fallback);
 	}
@@ -258,5 +282,5 @@ static void __exit an7581_slic_exit(void)
 module_init(an7581_slic_init);
 module_exit(an7581_slic_exit);
 
-MODULE_DESCRIPTION("Airoha AN7581 SLIC core");
+MODULE_DESCRIPTION("Airoha AN7581 SLIC " AN7581_SLIC_BACKEND_NAME);
 MODULE_LICENSE("GPL");
