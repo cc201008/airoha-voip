@@ -86,6 +86,7 @@ static int __init an7581_fxs_init(void)
 	const struct fxs_slic_ops *slic_ops;
 	void *slic_priv = NULL;
 	const char *backend;
+	bool got_ops = false;
 	int ret;
 
 	if (!an7581_pcm_fxs_ready())
@@ -118,6 +119,7 @@ static int __init an7581_fxs_init(void)
 		ret = PTR_ERR(slic_ops);
 		goto err_put;
 	}
+	got_ops = true;
 
 	an7581_line = fxs_register_line(NULL, line_name, THIS_MODULE,
 					slic_ops, slic_priv,
@@ -131,7 +133,7 @@ static int __init an7581_fxs_init(void)
 	return 0;
 
 err_put:
-	if (an7581_put_ops)
+	if (got_ops && an7581_put_ops)
 		an7581_put_ops();
 	if (an7581_put_sym)
 		symbol_put_addr(an7581_put_sym);
