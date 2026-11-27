@@ -315,6 +315,49 @@ static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
 		 offhook ? "offhook" : "onhook");
 }
 
+/*
+ * Walk a DXS outbox read.  The firmware can pack several messages into one
+ * mailbox read; each message is a four-byte header followed by the payload
+ * whose length is encoded in the header low byte.  Handle every event and
+ * return whether the wanted reply was found.
+ */
+static bool pef_scan_outbox(struct an7581_slic *slic, const u32 *msg,
+			    size_t nwords, u32 match,
+			    u32 *resp, size_t resp_words)
+{
+	size_t i = 0;
+
+	while (i < nwords) {
+		u32 hdr = msg[i];
+		size_t words = ((hdr & 0xff) + 4) / 4;
+
+		if (!words || words > nwords - i) {
+			dev_dbg(slic->dev, "PEF32001 short outbox at %zu/%zu\n",
+				i, nwords);
+			break;
+		}
+
+		if (pef_is_event(hdr)) {
+			pef_handle_event(slic, &msg[i], words);
+		} else if (match &&
+			   (hdr & 0x7fffffff) == (match & 0x7fffffff)) {
+			if (resp) {
+				size_t copy = min(words, resp_words);
+
+				memcpy(resp, &msg[i], copy * 4);
+			}
+			return true;
+		} else {
+			dev_dbg(slic->dev, "PEF32001 unexpected outbox %08x\n",
+				hdr);
+		}
+
+		i += words;
+	}
+
+	return false;
+}
+
 static int pef_cmd_read(struct an7581_slic *slic, u32 hdr,
 			u32 *resp, size_t resp_words)
 {
@@ -340,18 +383,10 @@ static int pef_cmd_read(struct an7581_slic *slic, u32 hdr,
 			msleep(1);
 			continue;
 		}
-		if (pef_is_event(msg[0])) {
-			pef_handle_event(slic, msg, nwords);
-			continue;
-		}
-		if ((msg[0] & 0x7fffffff) == (hdr & 0x7fffffff)) {
-			if (nwords > resp_words)
-				nwords = resp_words;
-			memcpy(resp, msg, nwords * 4);
+		if (pef_scan_outbox(slic, msg, nwords, hdr,
+				    resp, resp_words))
 			return 0;
-		}
-		dev_dbg(slic->dev, "PEF32001 unexpected outbox %08x\n",
-			msg[0]);
+		msleep(1);
 	}
 
 	return -ETIMEDOUT;
@@ -679,8 +714,7 @@ static void pef_hook_work(struct work_struct *work)
 			break;
 		if (!nwords)
 			break;
-		if (pef_is_event(msg[0]))
-			pef_handle_event(slic, msg, nwords);
+		pef_scan_outbox(slic, msg, nwords, 0, NULL, 0);
 	}
 	mutex_unlock(&slic->lock);
 
@@ -755,8 +789,7 @@ static int pef_calibrate(struct an7581_slic *slic)
 			break;
 		if (ret)
 			break;
-		if (pef_is_event(msg[0]))
-			pef_handle_event(slic, msg, nwords);
+		pef_scan_outbox(slic, msg, nwords, 0, NULL, 0);
 	}
 	slic->calib_done = false;
 
@@ -771,8 +804,7 @@ static int pef_calibrate(struct an7581_slic *slic)
 				break;
 			if (ret)
 				break;
-			if (pef_is_event(msg[0]))
-				pef_handle_event(slic, msg, nwords);
+			pef_scan_outbox(slic, msg, nwords, 0, NULL, 0);
 		}
 		if (slic->calib_done)
 			break;
