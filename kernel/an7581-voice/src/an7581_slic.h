@@ -43,6 +43,8 @@ struct an7581_slic {
 	bool hook_changed;
 	bool ringing;
 	bool ring_on;
+	unsigned int pef_ring_on_ms;
+	unsigned int pef_ring_off_ms;
 	unsigned int ring_tick;
 	unsigned int ring_on_ticks;
 	unsigned int ring_period_ticks;

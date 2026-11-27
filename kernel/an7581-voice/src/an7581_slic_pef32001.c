@@ -813,7 +813,7 @@ static void pef_ring_work(struct work_struct *work)
 	mutex_unlock(&slic->lock);
 
 	if (restart) {
-		delay_ms = on ? ring_on_ms : ring_off_ms;
+		delay_ms = on ? slic->pef_ring_on_ms : slic->pef_ring_off_ms;
 		delay_ms = clamp(delay_ms, 100U, 10000U);
 		schedule_delayed_work(&slic->ring_work,
 				      msecs_to_jiffies(delay_ms));
@@ -955,6 +955,8 @@ static int pef_probe(struct an7581_slic *slic)
 	if (ret)
 		return ret;
 
+	slic->pef_ring_on_ms = ring_on_ms;
+	slic->pef_ring_off_ms = ring_off_ms;
 	INIT_DELAYED_WORK(&slic->hook_work, pef_hook_work);
 	INIT_DELAYED_WORK(&slic->ring_work, pef_ring_work);
 	pef_slic = slic;
@@ -1089,6 +1091,33 @@ static int pef_set_active(struct fxs_line *line, bool on)
 	return ret;
 }
 
+static int pef_set_profile(struct fxs_line *line,
+			   const struct fxs_profile *profile)
+{
+	struct an7581_slic *slic = pef_slic;
+	unsigned int on, off;
+
+	if (!slic)
+		return -ENODEV;
+
+	on = profile->ring_cadence_ms;
+	off = profile->reserved[0];
+	if (!on)
+		on = ring_on_ms;
+	if (!off)
+		off = ring_off_ms;
+
+	on = clamp(on, 100U, 10000U);
+	off = clamp(off, 100U, 10000U);
+
+	mutex_lock(&slic->lock);
+	slic->pef_ring_on_ms = on;
+	slic->pef_ring_off_ms = off;
+	mutex_unlock(&slic->lock);
+
+	return 0;
+}
+
 static int pef_get_hook(struct fxs_line *line, bool *offhook)
 {
 	struct an7581_slic *slic = pef_slic;
@@ -1109,6 +1138,7 @@ static const struct fxs_slic_ops pef_ops = {
 	.set_ring	= pef_set_ring,
 	.set_active	= pef_set_active,
 	.get_hook	= pef_get_hook,
+	.set_profile	= pef_set_profile,
 };
 
 const struct fxs_slic_ops *an7581_slic_pef32001_ops(void)
