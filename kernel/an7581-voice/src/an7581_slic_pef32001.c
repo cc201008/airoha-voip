@@ -119,6 +119,7 @@
 #define DXS_OPMODE_RING		1
 #define DXS_OPMODE_STANDBY	2
 #define DXS_OPMODE_DISABLED	3
+#define DXS_OPMODE_CALIBRATE	6
 
 /* BBD block tags. */
 #define BBD_TAG_MASTER		0x000a
@@ -149,6 +150,10 @@ MODULE_PARM_DESC(ring_on_ms, "PEF32001 ring cadence on time in milliseconds");
 static unsigned int ring_off_ms = 4000;
 module_param(ring_off_ms, uint, 0644);
 MODULE_PARM_DESC(ring_off_ms, "PEF32001 ring cadence off time in milliseconds");
+
+static bool calibrate = true;
+module_param(calibrate, bool, 0644);
+MODULE_PARM_DESC(calibrate, "run the DUSLIC line calibration after BBD download");
 
 static char *bbd_name = "DXS_BBD_IBB12.bin";
 module_param(bbd_name, charp, 0444);
@@ -386,6 +391,11 @@ static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
 		return;
 
 	evt = msg[1] & 0x1f;
+	if (evt == 0 || evt == 3 || evt == 5) {
+		slic->calib_done = true;
+		dev_info(slic->dev, "PEF32001 calibration event %u\n", evt);
+		return;
+	}
 	if (evt != 9 && evt != 10)
 		return;
 
@@ -830,6 +840,47 @@ static void pef_hook_cb(void *data, bool offhook)
 	fxs_event_push(data, &event);
 }
 
+static int pef_calibrate(struct an7581_slic *slic)
+{
+	u32 msg[PEF_MBX_MAX_BYTES / 4];
+	size_t nwords;
+	int i, ret;
+
+	if (!calibrate)
+		return 0;
+
+	slic->calib_done = false;
+
+	ret = pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
+	if (ret)
+		return ret;
+	ret = pef_opmode_set(slic, DXS_OPMODE_CALIBRATE);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < 40; i++) {
+		for (;;) {
+			ret = pef_mbx_read(slic, msg, ARRAY_SIZE(msg), &nwords);
+			if (ret == -EAGAIN || !nwords)
+				break;
+			if (ret)
+				break;
+			if (pef_is_event(msg[0]))
+				pef_handle_event(slic, msg, nwords);
+		}
+		if (slic->calib_done)
+			break;
+		msleep(50);
+	}
+
+	if (slic->calib_done)
+		dev_info(slic->dev, "PEF32001 calibration complete\n");
+	else
+		dev_warn(slic->dev, "PEF32001 calibration timed out\n");
+
+	return pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
+}
+
 static int pef_hw_init(struct an7581_slic *slic)
 {
 	void __iomem *base = slic->pef_base;
@@ -912,7 +963,15 @@ static int pef_hw_init(struct an7581_slic *slic)
 	if (ret)
 		dev_warn(slic->dev, "PEF32001 FW version read failed: %d\n", ret);
 
-	return pef_bbd_load(slic);
+	ret = pef_bbd_load(slic);
+	if (ret)
+		return ret;
+
+	ret = pef_calibrate(slic);
+	if (ret)
+		dev_warn(slic->dev, "PEF32001 calibration failed: %d\n", ret);
+
+	return 0;
 }
 
 static int pef_probe(struct an7581_slic *slic)
