@@ -37,10 +37,12 @@ struct an7581_slic {
 	enum an7581_slic_type type;
 	bool initialised;
 	struct delayed_work hook_work;
+	struct delayed_work ring_work;
 	wait_queue_head_t hook_wait;
 	bool hook_offhook;
 	bool hook_changed;
 	bool ringing;
+	bool ring_on;
 	unsigned int ring_tick;
 	unsigned int ring_on_ticks;
 	unsigned int ring_period_ticks;

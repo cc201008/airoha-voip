@@ -114,10 +114,11 @@
 #define DXS_FW_SYS_VERS_ECMD	6
 #define DXS_FW_SYS_VERS_LEN	12
 
-/* Opmode values. */
-#define DXS_OPMODE_DISABLED	0
-#define DXS_OPMODE_ACTIVE	3
+/* Opmode values, matching the OEM DUSLIC line-mode mapping. */
+#define DXS_OPMODE_ACTIVE	0
+#define DXS_OPMODE_RING		1
 #define DXS_OPMODE_STANDBY	2
+#define DXS_OPMODE_DISABLED	3
 
 /* BBD block tags. */
 #define BBD_TAG_MASTER		0x000a
@@ -140,6 +141,14 @@ MODULE_PARM_DESC(gap_us, "delay between DXS wrapper bytes in microseconds");
 static unsigned int reset_interval_ms = 10;
 module_param(reset_interval_ms, uint, 0644);
 MODULE_PARM_DESC(reset_interval_ms, "PEF32001 reset pulse length in milliseconds");
+
+static unsigned int ring_on_ms = 1000;
+module_param(ring_on_ms, uint, 0644);
+MODULE_PARM_DESC(ring_on_ms, "PEF32001 ring cadence on time in milliseconds");
+
+static unsigned int ring_off_ms = 4000;
+module_param(ring_off_ms, uint, 0644);
+MODULE_PARM_DESC(ring_off_ms, "PEF32001 ring cadence off time in milliseconds");
 
 static char *bbd_name = "DXS_BBD_IBB12.bin";
 module_param(bbd_name, charp, 0444);
@@ -353,7 +362,7 @@ static int pef_mbx_read(struct an7581_slic *slic, u32 *words,
 		return ret;
 
 	for (i = 0; i < n16 / 2; i++)
-		words[i] = get_unaligned_be32(buf + i * 4);
+		words[i] = get_unaligned_le32(buf + i * 4);
 	*nwords = n16 / 2;
 	return 0;
 }
@@ -364,6 +373,8 @@ static bool pef_is_event(u32 hdr)
 	       ((hdr >> 13) & 0x7) == 1 &&
 	       ((hdr >> 8) & 0x1f) == 4;
 }
+
+static int pef_opmode_set(struct an7581_slic *slic, u8 opmode);
 
 static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
 			     size_t nwords)
@@ -389,6 +400,12 @@ static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
 	slic->hook_streak = 0;
 	slic->hook_offhook = offhook;
 	slic->hook_changed = true;
+	if (offhook && slic->ringing) {
+		slic->ringing = false;
+		slic->ring_on = false;
+		cancel_delayed_work(&slic->ring_work);
+		pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
+	}
 	wake_up_interruptible(&slic->hook_wait);
 	if (slic->hook_cb)
 		slic->hook_cb(slic->hook_data, offhook);
@@ -404,7 +421,7 @@ static int pef_cmd_read(struct an7581_slic *slic, u32 hdr,
 	size_t i, nwords;
 	int ret;
 
-	put_unaligned_be32(hdr | BIT(31), buf);
+	put_unaligned_le32(hdr | BIT(31), buf);
 	ret = pef_mbx_write_bytes(slic, buf, sizeof(buf));
 	if (ret)
 		return ret;
@@ -447,9 +464,9 @@ static int pef_cmd_write(struct an7581_slic *slic, u32 hdr,
 	if (4 + payload_words * 4 > sizeof(buf))
 		return -EINVAL;
 
-	put_unaligned_be32(hdr, buf);
+	put_unaligned_le32(hdr, buf);
 	for (i = 0; i < payload_words; i++)
-		put_unaligned_be32(payload[i], buf + 4 + i * 4);
+		put_unaligned_le32(payload[i], buf + 4 + i * 4);
 
 	return pef_mbx_write_bytes(slic, buf, 4 + payload_words * 4);
 }
@@ -480,8 +497,11 @@ static int pef_read_fw_version(struct an7581_slic *slic)
 	min = (resp[2] >> 8) & 0xff;
 	hf = (resp[2] >> 16) & 0xff;
 	if (!dev || dev == 0xff) {
-		dev_err(slic->dev, "PEF32001 invalid device id %02x\n", dev);
-		return -ENODEV;
+		dev_warn(slic->dev, "PEF32001 invalid device id %02x; continuing\n",
+			 dev);
+		slic->rcn = 0x0c;
+		slic->pcn = 0;
+		return 0;
 	}
 
 	slic->rcn = dev;
@@ -552,7 +572,7 @@ static int pef_bbd_cram(struct an7581_slic *slic, u8 dest, const u8 *data,
 		block_offset = offset + pos;
 		hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			      DXS_SDD_COEFF_ECMD, msg_len);
-		put_unaligned_be32(hdr, cmdbuf);
+		put_unaligned_le32(hdr, cmdbuf);
 		cmdbuf[4] = ((dest & 1) << 7) | (block_offset >> 3);
 		cmdbuf[5] = ((block_offset & 7) << 5) | nwords;
 		memcpy(cmdbuf + 6, data + 2 + pos * 2, nwords * 2);
@@ -767,6 +787,39 @@ static void pef_hook_work(struct work_struct *work)
 				      msecs_to_jiffies(PEF_HOOK_TICK_MS));
 }
 
+static void pef_ring_work(struct work_struct *work)
+{
+	struct an7581_slic *slic = container_of(to_delayed_work(work),
+						struct an7581_slic,
+						ring_work);
+	unsigned int delay_ms;
+	bool on, restart;
+	int ret;
+
+	mutex_lock(&slic->lock);
+	if (!slic->pef_ready || !slic->ringing) {
+		mutex_unlock(&slic->lock);
+		return;
+	}
+
+	on = !slic->ring_on;
+	slic->ring_on = on;
+	ret = pef_opmode_set(slic, on ? DXS_OPMODE_RING : DXS_OPMODE_DISABLED);
+	if (ret)
+		dev_warn(slic->dev, "PEF32001 ring %s failed: %d\n",
+			 on ? "on" : "off", ret);
+
+	restart = slic->ringing;
+	mutex_unlock(&slic->lock);
+
+	if (restart) {
+		delay_ms = on ? ring_on_ms : ring_off_ms;
+		delay_ms = clamp(delay_ms, 100U, 10000U);
+		schedule_delayed_work(&slic->ring_work,
+				      msecs_to_jiffies(delay_ms));
+	}
+}
+
 static void pef_hook_cb(void *data, bool offhook)
 {
 	struct fxs_event event = {
@@ -857,7 +910,7 @@ static int pef_hw_init(struct an7581_slic *slic)
 
 	ret = pef_read_fw_version(slic);
 	if (ret)
-		return ret;
+		dev_warn(slic->dev, "PEF32001 FW version read failed: %d\n", ret);
 
 	return pef_bbd_load(slic);
 }
@@ -903,6 +956,7 @@ static int pef_probe(struct an7581_slic *slic)
 		return ret;
 
 	INIT_DELAYED_WORK(&slic->hook_work, pef_hook_work);
+	INIT_DELAYED_WORK(&slic->ring_work, pef_ring_work);
 	pef_slic = slic;
 	slic->pef_ready = true;
 	dev_info(slic->dev, "PEF32001 ready on CSI1\n");
@@ -912,6 +966,9 @@ static int pef_probe(struct an7581_slic *slic)
 static void pef_remove(struct an7581_slic *slic)
 {
 	slic->pef_ready = false;
+	slic->ringing = false;
+	slic->ring_on = false;
+	cancel_delayed_work_sync(&slic->ring_work);
 	cancel_delayed_work_sync(&slic->hook_work);
 	if (pef_slic == slic)
 		pef_slic = NULL;
@@ -939,6 +996,8 @@ static int pef_init(struct fxs_line *line)
 	slic->hook_cb = pef_hook_cb;
 	slic->hook_data = line;
 	slic->hook_streak = 0;
+	slic->ringing = false;
+	slic->ring_on = false;
 	slic->initialised = true;
 	schedule_delayed_work(&slic->hook_work,
 			      msecs_to_jiffies(PEF_HOOK_TICK_MS));
@@ -956,10 +1015,17 @@ static void pef_exit(struct fxs_line *line)
 
 	mutex_lock(&slic->lock);
 	slic->initialised = false;
+	slic->ringing = false;
+	slic->ring_on = false;
 	if (slic->hook_data == line) {
 		slic->hook_cb = NULL;
 		slic->hook_data = NULL;
 	}
+	mutex_unlock(&slic->lock);
+
+	cancel_delayed_work_sync(&slic->ring_work);
+
+	mutex_lock(&slic->lock);
 	pef_pcm_ch_disable(slic);
 	pef_pcm_if_disable(slic);
 	pef_opmode_set(slic, DXS_OPMODE_DISABLED);
@@ -968,12 +1034,59 @@ static void pef_exit(struct fxs_line *line)
 
 static int pef_set_ring(struct fxs_line *line, bool on)
 {
-	return -EOPNOTSUPP;
+	struct an7581_slic *slic = pef_slic;
+	bool start = false;
+	int ret = 0;
+
+	if (!slic || !slic->pef_ready)
+		return -ENODEV;
+
+	if (!on) {
+		mutex_lock(&slic->lock);
+		slic->ringing = false;
+		slic->ring_on = false;
+		mutex_unlock(&slic->lock);
+
+		cancel_delayed_work(&slic->ring_work);
+
+		mutex_lock(&slic->lock);
+		ret = pef_opmode_set(slic, slic->hook_offhook ?
+				     DXS_OPMODE_ACTIVE : DXS_OPMODE_STANDBY);
+		mutex_unlock(&slic->lock);
+		return ret;
+	}
+
+	mutex_lock(&slic->lock);
+	if (!slic->ringing) {
+		slic->ringing = true;
+		slic->ring_on = false;
+		slic->ring_tick = 0;
+		start = true;
+	}
+	mutex_unlock(&slic->lock);
+
+	if (start)
+		schedule_delayed_work(&slic->ring_work, 0);
+
+	return 0;
 }
 
 static int pef_set_active(struct fxs_line *line, bool on)
 {
-	return 0;
+	struct an7581_slic *slic = pef_slic;
+	int ret;
+
+	if (!slic || !slic->pef_ready)
+		return -ENODEV;
+
+	mutex_lock(&slic->lock);
+	slic->ringing = false;
+	slic->ring_on = false;
+	ret = pef_opmode_set(slic, on ? DXS_OPMODE_ACTIVE : DXS_OPMODE_STANDBY);
+	mutex_unlock(&slic->lock);
+
+	cancel_delayed_work(&slic->ring_work);
+	return ret;
 }
 
 static int pef_get_hook(struct fxs_line *line, bool *offhook)
@@ -990,7 +1103,7 @@ static int pef_get_hook(struct fxs_line *line, bool *offhook)
 }
 
 static const struct fxs_slic_ops pef_ops = {
-	.caps		= FXS_CAP_HOOK,
+	.caps		= FXS_CAP_RING | FXS_CAP_HOOK,
 	.init		= pef_init,
 	.exit		= pef_exit,
 	.set_ring	= pef_set_ring,
