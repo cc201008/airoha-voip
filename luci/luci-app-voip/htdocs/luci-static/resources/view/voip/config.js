@@ -382,9 +382,8 @@ return view.extend({
 		o.default = 'cn';
 		o.value('cn', _('China (1 s on / 4 s off)'));
 		o.value('us', _('United States (2 s on / 4 s off)'));
-		o.value('uk', _('United Kingdom (0.4 s / 0.2 s / 0.4 s / 2 s)'));
+		o.value('uk', _('United Kingdom (0.4 s on / 0.2 s off / 0.4 s on / 2 s off)'));
 		o.rmempty = false;
-
 
 		o = s.option(form.Value, 'dial_timeout', _('Dial timeout (s)'));
 		o.datatype = 'uinteger';

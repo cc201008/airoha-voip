@@ -1048,3 +1048,23 @@ msgstr "配置"
 #: package/luci-app-voip/root/usr/share/luci/menu.d/luci-app-voip.json
 msgid "Voice"
 msgstr "语音"
+
+#: package/luci-app-voip/htdocs/luci-static/resources/view/voip/config.js:378
+msgid "Country/region"
+msgstr "国家/地区"
+
+#: package/luci-app-voip/htdocs/luci-static/resources/view/voip/config.js:379
+msgid "Selects the ring cadence used on the FXS port."
+msgstr "选择 FXS 端口使用的振铃节奏。"
+
+#: package/luci-app-voip/htdocs/luci-static/resources/view/voip/config.js:381
+msgid "China (1 s on / 4 s off)"
+msgstr "中国（1 秒响 / 4 秒停）"
+
+#: package/luci-app-voip/htdocs/luci-static/resources/view/voip/config.js:382
+msgid "United States (2 s on / 4 s off)"
+msgstr "美国（2 秒响 / 4 秒停）"
+
+#: package/luci-app-voip/htdocs/luci-static/resources/view/voip/config.js:385
+msgid "United Kingdom (0.4 s on / 0.2 s off / 0.4 s on / 2 s off)"
+msgstr "英国（0.4 秒响 / 0.2 秒停 / 0.4 秒响 / 2 秒停）"
