@@ -32,6 +32,7 @@
 #include <linux/uaccess.h>
 
 #include "an7581_zsi.h"
+#include "slic_core.h"
 
 extern bool an7581_pcm_fxs_ready(void);
 
@@ -89,6 +90,7 @@ struct an7581_zsi {
 	struct regmap *chip_scu;
 	struct mutex lock;
 	bool ready;
+	struct slic_transport *transport;
 };
 
 static struct an7581_zsi *zsi_dbg;
@@ -405,6 +407,31 @@ static const struct proc_ops zsi_proc_ops = {
 	.proc_write = zsi_proc_write,
 };
 
+
+static int an7581_zsi_bus_read(void *priv, u32 addr, void *buf, size_t len)
+{
+	return an7581_zsi_read_reg(priv, (addr >> 8) & 0xff, addr & 0xff,
+				   buf, len);
+}
+
+static int an7581_zsi_bus_write(void *priv, u32 addr, const void *buf,
+				size_t len)
+{
+	return an7581_zsi_write_reg(priv, (addr >> 8) & 0xff, addr & 0xff,
+				    buf, len);
+}
+
+static int an7581_zsi_bus_write_raw(void *priv, const void *buf, size_t len)
+{
+	return an7581_zsi_write(priv, buf, len);
+}
+
+static const struct slic_transport_ops an7581_zsi_transport_ops = {
+	.read = an7581_zsi_bus_read,
+	.write = an7581_zsi_bus_write,
+	.write_raw = an7581_zsi_bus_write_raw,
+};
+
 static int an7581_zsi_probe(struct platform_device *pdev)
 {
 	struct an7581_zsi *zsi;
@@ -441,8 +468,16 @@ static int an7581_zsi_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	zsi->transport = slic_register_transport(pdev->dev.of_node,
+						 &an7581_zsi_transport_ops,
+						 zsi, THIS_MODULE);
+	if (IS_ERR(zsi->transport)) {
+		ret = PTR_ERR(zsi->transport);
+		zsi_dbg = NULL;
+		return ret;
+	}
+
 	proc_create(DRV_NAME, 0644, NULL, &zsi_proc_ops);
-	of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
 	dev_info(&pdev->dev, "AN7581 ZSI transport ready (init_mode=%d)\n",
 		 init_mode);
 	return 0;
@@ -450,8 +485,11 @@ static int an7581_zsi_probe(struct platform_device *pdev)
 
 static void an7581_zsi_remove(struct platform_device *pdev)
 {
-	of_platform_depopulate(&pdev->dev);
+	struct an7581_zsi *zsi = platform_get_drvdata(pdev);
+
 	remove_proc_entry(DRV_NAME, NULL);
+	if (zsi)
+		slic_unregister_transport(zsi->transport);
 	zsi_dbg = NULL;
 }
 

@@ -747,6 +747,12 @@ void fxs_unregister_line(struct fxs_line *line)
 }
 EXPORT_SYMBOL_GPL(fxs_unregister_line);
 
+void *fxs_line_get_slic_priv(struct fxs_line *line)
+{
+	return line ? line->slic_priv : NULL;
+}
+EXPORT_SYMBOL_GPL(fxs_line_get_slic_priv);
+
 void fxs_event_push(struct fxs_line *line, const struct fxs_event *event)
 {
 	unsigned long flags;

@@ -123,6 +123,7 @@ struct fxs_line *fxs_register_line(struct device *dev, const char *name,
 				   const struct fxs_pcm_ops *pcm,
 				   void *pcm_priv);
 void fxs_unregister_line(struct fxs_line *line);
+void *fxs_line_get_slic_priv(struct fxs_line *line);
 void fxs_event_push(struct fxs_line *line, const struct fxs_event *event);
 
 #endif /* __KERNEL__ */

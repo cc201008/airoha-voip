@@ -66,6 +66,7 @@
 
 #include "oslec.h"
 #include "an7581_pcm.h"
+#include "slic_core.h"
 
 #define DRV_NAME	"an7581-pcm"
 
@@ -899,6 +900,15 @@ bool an7581_pcm_fxs_ready(void)
 }
 EXPORT_SYMBOL_GPL(an7581_pcm_fxs_ready);
 
+static bool an7581_pcm_slic_ready(void *priv)
+{
+	return pcm_dbg != NULL;
+}
+
+static const struct slic_pcm_ops an7581_pcm_slic_ops = {
+	.ready = an7581_pcm_slic_ready,
+};
+
 int an7581_pcm_fxs_open(struct file *file)
 {
 	return pcm_dev_open(NULL, file);
@@ -1040,6 +1050,8 @@ static int an7581_pcm_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, pcm);
 	pcm_dbg = pcm;
+	if (slic_register_pcm(&an7581_pcm_slic_ops, NULL))
+		dev_warn(&pdev->dev, "failed to register SLIC PCM provider\n");
 	proc_create(DRV_NAME, 0644, NULL, &pcm_proc_ops);
 	dev_info(&pdev->dev,
 		 "AN7581 PCM ready for fxs-core, irq=%d, refill=%s, OSLEC=%s\n",
@@ -1062,6 +1074,7 @@ static void an7581_pcm_remove(struct platform_device *pdev)
 	pcm_lec_free(pcm);
 	kfifo_free(&pcm->tx_fifo);
 	kfifo_free(&pcm->rx_fifo);
+	slic_unregister_pcm(&an7581_pcm_slic_ops);
 	pcm_dbg = NULL;
 }
 

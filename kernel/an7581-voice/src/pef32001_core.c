@@ -29,23 +29,10 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
-#include "an7581_csi.h"
-#include "an7581_pcm.h"
-#include "an7581_slic.h"
+#include "slic_chip.h"
 
 /* NP SCU (scuclk) and chip SCU registers. */
-#define PEF_NP_SCU_IFACE_MODE	0x094
-#define PEF_NP_SCU_RESET	0x834
-#define PEF_NP_SCU_RESET_CSI	BIT(4)
-#define PEF_NP_SCU_RESET_ZSI	BIT(0)
-#define PEF_NP_SCU_RESET_PCM	BIT(17)
 
-#define PEF_CHIP_SCU_CLKSRC	0x218
-#define PEF_CHIP_SCU_CLKSRC_MASK	0x002f3300u
-#define PEF_CHIP_SCU_CLKSRC_VAL	0x00001000u
-#define PEF_CHIP_SCU_PINMUX	0x1d0
-#define PEF_CHIP_SCU_PINMUX_MASK	0x00000c01u
-#define PEF_CHIP_SCU_PINMUX_VAL	0x00000c01u
 
 /* DXS host registers. */
 #define DXS_HOST_CFG		0x06
@@ -141,39 +128,27 @@ static char *bbd_name = "DXS_BBD_IBB12.bin";
 module_param(bbd_name, charp, 0444);
 MODULE_PARM_DESC(bbd_name, "BBD firmware file name (empty to skip)");
 
-static bool reset_zsi;
-module_param(reset_zsi, bool, 0644);
-MODULE_PARM_DESC(reset_zsi, "also pulse the SCU ZSI reset while probing the PEF");
-
-static bool reset_pcm;
-module_param(reset_pcm, bool, 0644);
-MODULE_PARM_DESC(reset_pcm, "also pulse the SCU PCM reset while probing the PEF");
-
-static struct an7581_slic *pef_slic;
-
-static int pef_reg_read16(struct an7581_slic *slic, u8 reg, u16 *val)
+static int pef_reg_read16(struct slic_chip *slic, u8 reg, u16 *val)
 {
 	u8 buf[2];
 	int ret;
 
-	ret = an7581_csi_read(slic->csi, DXS_SPI_HDR_READ, reg, buf,
-			      sizeof(buf));
+	ret = slic_transport_read(slic->transport, reg, buf, sizeof(buf));
 	if (ret)
 		return ret;
 	*val = get_unaligned_be16(buf);
 	return 0;
 }
 
-static int pef_reg_write16(struct an7581_slic *slic, u8 reg, u16 val)
+static int pef_reg_write16(struct slic_chip *slic, u8 reg, u16 val)
 {
 	u8 buf[2];
 
 	put_unaligned_be16(val, buf);
-	return an7581_csi_write(slic->csi, DXS_SPI_HDR_WRITE, reg, buf,
-				sizeof(buf));
+	return slic_transport_write(slic->transport, reg, buf, sizeof(buf));
 }
 
-static int pef_dxs_spi_setup(struct an7581_slic *slic)
+static int pef_dxs_spi_setup(struct slic_chip *slic)
 {
 	const u16 cfg = 0x0006; /* SCON mode + 8-bit access */
 	unsigned int i, retries = 0;
@@ -199,7 +174,7 @@ static int pef_dxs_spi_setup(struct an7581_slic *slic)
 	return -ETIMEDOUT;
 }
 
-static int pef_mbx_wait_space(struct an7581_slic *slic, size_t bytes)
+static int pef_mbx_wait_space(struct slic_chip *slic, size_t bytes)
 {
 	unsigned int i;
 	u16 len;
@@ -217,7 +192,7 @@ static int pef_mbx_wait_space(struct an7581_slic *slic, size_t bytes)
 	return -ETIMEDOUT;
 }
 
-static int pef_mbx_write_bytes(struct an7581_slic *slic, const u8 *buf,
+static int pef_mbx_write_bytes(struct slic_chip *slic, const u8 *buf,
 			       size_t len)
 {
 	int ret;
@@ -229,11 +204,10 @@ static int pef_mbx_write_bytes(struct an7581_slic *slic, const u8 *buf,
 	if (ret)
 		return ret;
 
-	return an7581_csi_write(slic->csi, DXS_SPI_HDR_WRITE, DXS_HOST_DATA,
-				buf, len);
+	return slic_transport_write(slic->transport, DXS_HOST_DATA, buf, len);
 }
 
-static int pef_mbx_read(struct an7581_slic *slic, u32 *words,
+static int pef_mbx_read(struct slic_chip *slic, u32 *words,
 			size_t max_words, size_t *nwords)
 {
 	u8 buf[PEF_MBX_MAX_BYTES];
@@ -253,8 +227,8 @@ static int pef_mbx_read(struct an7581_slic *slic, u32 *words,
 	if (n16 / 2 > max_words)
 		n16 = max_words * 2;
 
-	ret = an7581_csi_read(slic->csi, DXS_SPI_HDR_READ, DXS_HOST_DATA, buf,
-			      n16 * 2);
+	ret = slic_transport_read(slic->transport, DXS_HOST_DATA, buf,
+				  n16 * 2);
 	if (ret)
 		return ret;
 
@@ -271,9 +245,9 @@ static bool pef_is_event(u32 hdr)
 	       ((hdr >> 8) & 0x1f) == 4;
 }
 
-static int pef_opmode_set(struct an7581_slic *slic, u8 opmode);
+static int pef_opmode_set(struct slic_chip *slic, u8 opmode);
 
-static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
+static void pef_handle_event(struct slic_chip *slic, const u32 *msg,
 			     size_t nwords)
 {
 	bool offhook;
@@ -321,7 +295,7 @@ static void pef_handle_event(struct an7581_slic *slic, const u32 *msg,
  * whose length is encoded in the header low byte.  Handle every event and
  * return whether the wanted reply was found.
  */
-static bool pef_scan_outbox(struct an7581_slic *slic, const u32 *msg,
+static bool pef_scan_outbox(struct slic_chip *slic, const u32 *msg,
 			    size_t nwords, u32 match,
 			    u32 *resp, size_t resp_words)
 {
@@ -358,7 +332,7 @@ static bool pef_scan_outbox(struct an7581_slic *slic, const u32 *msg,
 	return false;
 }
 
-static int pef_cmd_read(struct an7581_slic *slic, u32 hdr,
+static int pef_cmd_read(struct slic_chip *slic, u32 hdr,
 			u32 *resp, size_t resp_words)
 {
 	u8 buf[4];
@@ -392,7 +366,7 @@ static int pef_cmd_read(struct an7581_slic *slic, u32 hdr,
 	return -ETIMEDOUT;
 }
 
-static int pef_cmd_write(struct an7581_slic *slic, u32 hdr,
+static int pef_cmd_write(struct slic_chip *slic, u32 hdr,
 			 const u32 *payload, size_t payload_words)
 {
 	u8 buf[PEF_MBX_MAX_BYTES];
@@ -408,7 +382,7 @@ static int pef_cmd_write(struct an7581_slic *slic, u32 hdr,
 	return pef_mbx_write_bytes(slic, buf, 4 + payload_words * 4);
 }
 
-static int pef_opmode_set(struct an7581_slic *slic, u8 opmode)
+static int pef_opmode_set(struct slic_chip *slic, u8 opmode)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			  DXS_SDD_OPMODE_ECMD, DXS_SDD_OPMODE_LEN);
@@ -417,7 +391,7 @@ static int pef_opmode_set(struct an7581_slic *slic, u8 opmode)
 	return pef_cmd_write(slic, hdr, &payload, 1);
 }
 
-static int pef_read_fw_version(struct an7581_slic *slic)
+static int pef_read_fw_version(struct slic_chip *slic)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_SYS, DXS_CHAN_A,
 			  DXS_FW_SYS_VERS_ECMD, DXS_FW_SYS_VERS_LEN);
@@ -480,7 +454,7 @@ static int pef_bbd_find(const u8 *bbd, size_t size, u16 tag, u16 index,
 	return -ENOENT;
 }
 
-static int pef_bbd_cram(struct an7581_slic *slic, u8 dest, const u8 *data,
+static int pef_bbd_cram(struct slic_chip *slic, u8 dest, const u8 *data,
 			size_t len)
 {
 	size_t pos = 0, words;
@@ -524,7 +498,7 @@ static int pef_bbd_cram(struct an7581_slic *slic, u8 dest, const u8 *data,
 	return 0;
 }
 
-static int pef_bbd_ring(struct an7581_slic *slic, const u8 *p)
+static int pef_bbd_ring(struct slic_chip *slic, const u8 *p)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			  DXS_SDD_RING_CFG_ECMD, DXS_SDD_RING_CFG_LEN);
@@ -545,7 +519,7 @@ static int pef_bbd_ring(struct an7581_slic *slic, const u8 *p)
 	return pef_cmd_write(slic, hdr, w, ARRAY_SIZE(w));
 }
 
-static int pef_bbd_basic(struct an7581_slic *slic, const u8 *p)
+static int pef_bbd_basic(struct slic_chip *slic, const u8 *p)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			  DXS_SDD_BASIC_CFG_ECMD, DXS_SDD_BASIC_CFG_LEN);
@@ -570,7 +544,7 @@ static int pef_bbd_basic(struct an7581_slic *slic, const u8 *p)
 	return pef_cmd_write(slic, hdr, w, ARRAY_SIZE(w));
 }
 
-static int pef_bbd_dcdc(struct an7581_slic *slic, const u8 *p)
+static int pef_bbd_dcdc(struct slic_chip *slic, const u8 *p)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			  DXS_SDD_DCDC_CFG_ECMD, DXS_SDD_DCDC_CFG_LEN);
@@ -590,7 +564,7 @@ static int pef_bbd_dcdc(struct an7581_slic *slic, const u8 *p)
 	return pef_cmd_write(slic, hdr, w, ARRAY_SIZE(w));
 }
 
-static int pef_bbd_apply(struct an7581_slic *slic, const u8 *bbd, size_t size)
+static int pef_bbd_apply(struct slic_chip *slic, const u8 *bbd, size_t size)
 {
 	const u8 *data;
 	size_t len;
@@ -629,7 +603,7 @@ static int pef_bbd_apply(struct an7581_slic *slic, const u8 *bbd, size_t size)
 	return 0;
 }
 
-static int pef_bbd_load(struct an7581_slic *slic)
+static int pef_bbd_load(struct slic_chip *slic)
 {
 	const struct firmware *fw;
 	int ret;
@@ -649,7 +623,7 @@ static int pef_bbd_load(struct an7581_slic *slic)
 	return ret;
 }
 
-static int pef_pcm_if_cfg(struct an7581_slic *slic)
+static int pef_pcm_if_cfg(struct slic_chip *slic)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
 			  DXS_PCM_IF_CTRL_ECMD, DXS_PCM_IF_CTRL_LEN);
@@ -663,7 +637,7 @@ static int pef_pcm_if_cfg(struct an7581_slic *slic)
 	return pef_cmd_write(slic, hdr, &payload, 1);
 }
 
-static int pef_pcm_ch_cfg(struct an7581_slic *slic)
+static int pef_pcm_ch_cfg(struct slic_chip *slic)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
 			  DXS_PCM_CH_CTRL_ECMD, DXS_PCM_CH_CTRL_LEN);
@@ -675,7 +649,7 @@ static int pef_pcm_ch_cfg(struct an7581_slic *slic)
 	return pef_cmd_write(slic, hdr, &payload, 1);
 }
 
-static int pef_pcm_ch_disable(struct an7581_slic *slic)
+static int pef_pcm_ch_disable(struct slic_chip *slic)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
 			  DXS_PCM_CH_CTRL_ECMD, DXS_PCM_CH_CTRL_LEN);
@@ -684,7 +658,7 @@ static int pef_pcm_ch_disable(struct an7581_slic *slic)
 	return pef_cmd_write(slic, hdr, &payload, 1);
 }
 
-static int pef_pcm_if_disable(struct an7581_slic *slic)
+static int pef_pcm_if_disable(struct slic_chip *slic)
 {
 	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
 			  DXS_PCM_IF_CTRL_ECMD, DXS_PCM_IF_CTRL_LEN);
@@ -695,8 +669,8 @@ static int pef_pcm_if_disable(struct an7581_slic *slic)
 
 static void pef_hook_work(struct work_struct *work)
 {
-	struct an7581_slic *slic = container_of(to_delayed_work(work),
-						struct an7581_slic,
+	struct slic_chip *slic = container_of(to_delayed_work(work),
+						struct slic_chip,
 						hook_work);
 	u32 msg[PEF_MBX_MAX_BYTES / 4];
 	size_t nwords;
@@ -725,8 +699,8 @@ static void pef_hook_work(struct work_struct *work)
 
 static void pef_ring_work(struct work_struct *work)
 {
-	struct an7581_slic *slic = container_of(to_delayed_work(work),
-						struct an7581_slic,
+	struct slic_chip *slic = container_of(to_delayed_work(work),
+						struct slic_chip,
 						ring_work);
 	unsigned int delay_ms;
 	bool on, restart;
@@ -766,7 +740,7 @@ static void pef_hook_cb(void *data, bool offhook)
 	fxs_event_push(data, &event);
 }
 
-static int pef_calibrate(struct an7581_slic *slic)
+static int pef_calibrate(struct slic_chip *slic)
 {
 	u32 msg[PEF_MBX_MAX_BYTES / 4];
 	size_t nwords;
@@ -819,7 +793,7 @@ static int pef_calibrate(struct an7581_slic *slic)
 	return pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
 }
 
-static int pef_hw_init(struct an7581_slic *slic)
+static int pef_hw_init(struct slic_chip *slic)
 {
 	int ret;
 
@@ -829,63 +803,6 @@ static int pef_hw_init(struct an7581_slic *slic)
 		gpiod_set_value_cansleep(slic->pef_reset, 1);
 		msleep(slic->pef_reset_ms);
 	}
-
-	if (slic->pef_chip_scu) {
-		ret = regmap_update_bits(slic->pef_chip_scu,
-					 PEF_CHIP_SCU_CLKSRC,
-					 PEF_CHIP_SCU_CLKSRC_MASK,
-					 PEF_CHIP_SCU_CLKSRC_VAL);
-		if (ret)
-			return ret;
-		ret = regmap_update_bits(slic->pef_chip_scu,
-					 PEF_CHIP_SCU_PINMUX,
-					 PEF_CHIP_SCU_PINMUX_MASK,
-					 PEF_CHIP_SCU_PINMUX_VAL);
-		if (ret)
-			return ret;
-	}
-
-	if (slic->pef_np_scu) {
-		ret = regmap_update_bits(slic->pef_np_scu,
-					 PEF_NP_SCU_IFACE_MODE, 0xf, 0x5);
-		if (ret)
-			return ret;
-	}
-
-	ret = an7581_csi_enable(slic->csi);
-	if (ret)
-		return ret;
-
-	if (slic->pef_np_scu) {
-		regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-				   PEF_NP_SCU_RESET_CSI, PEF_NP_SCU_RESET_CSI);
-		msleep(5);
-		regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-				   PEF_NP_SCU_RESET_CSI, 0);
-		msleep(5);
-		if (reset_zsi) {
-			regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-					   PEF_NP_SCU_RESET_ZSI,
-					   PEF_NP_SCU_RESET_ZSI);
-			msleep(5);
-			regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-					   PEF_NP_SCU_RESET_ZSI, 0);
-			msleep(5);
-		}
-		if (reset_pcm) {
-			regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-					   PEF_NP_SCU_RESET_PCM,
-					   PEF_NP_SCU_RESET_PCM);
-			msleep(5);
-			regmap_update_bits(slic->pef_np_scu, PEF_NP_SCU_RESET,
-					   PEF_NP_SCU_RESET_PCM, 0);
-			msleep(5);
-		}
-	}
-
-	ret = an7581_csi_enable(slic->csi);
-	if (ret)
-		return ret;
 
 	ret = pef_dxs_spi_setup(slic);
 	if (ret)
@@ -906,26 +823,10 @@ static int pef_hw_init(struct an7581_slic *slic)
 	return 0;
 }
 
-static int pef_probe(struct an7581_slic *slic)
+static int pef_probe(struct slic_chip *slic)
 {
 	struct platform_device *pdev = to_platform_device(slic->dev);
 	int ret;
-
-	if (!an7581_pcm_fxs_ready())
-		return -EPROBE_DEFER;
-
-	slic->csi = an7581_csi_get(slic->dev, "csi");
-	if (IS_ERR(slic->csi))
-		return PTR_ERR(slic->csi);
-
-	slic->pef_np_scu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-							   "airoha,scu");
-	if (IS_ERR(slic->pef_np_scu))
-		slic->pef_np_scu = NULL;
-	slic->pef_chip_scu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-							     "airoha,chip-scu");
-	if (IS_ERR(slic->pef_chip_scu))
-		slic->pef_chip_scu = NULL;
 
 	slic->pef_reset = devm_gpiod_get_optional(&pdev->dev, "reset",
 						  GPIOD_OUT_HIGH);
@@ -948,28 +849,23 @@ static int pef_probe(struct an7581_slic *slic)
 	slic->pef_ring_off_ms = ring_off_ms;
 	INIT_DELAYED_WORK(&slic->hook_work, pef_hook_work);
 	INIT_DELAYED_WORK(&slic->ring_work, pef_ring_work);
-	pef_slic = slic;
 	slic->pef_ready = true;
 	dev_info(slic->dev, "PEF32001 ready on CSI1\n");
 	return 0;
 }
 
-static void pef_remove(struct an7581_slic *slic)
+static void pef_remove(struct slic_chip *slic)
 {
 	slic->pef_ready = false;
 	slic->ringing = false;
 	slic->ring_on = false;
 	cancel_delayed_work_sync(&slic->ring_work);
 	cancel_delayed_work_sync(&slic->hook_work);
-	an7581_csi_put(slic->csi);
-	slic->csi = NULL;
-	if (pef_slic == slic)
-		pef_slic = NULL;
 }
 
 static int pef_init(struct fxs_line *line)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	int ret;
 
 	if (!slic)
@@ -1001,7 +897,7 @@ out:
 
 static void pef_exit(struct fxs_line *line)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 
 	if (!slic)
 		return;
@@ -1027,7 +923,7 @@ static void pef_exit(struct fxs_line *line)
 
 static int pef_set_ring(struct fxs_line *line, bool on)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	bool start = false;
 	int ret = 0;
 
@@ -1066,7 +962,7 @@ static int pef_set_ring(struct fxs_line *line, bool on)
 
 static int pef_set_active(struct fxs_line *line, bool on)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	int ret;
 
 	if (!slic || !slic->pef_ready)
@@ -1085,7 +981,7 @@ static int pef_set_active(struct fxs_line *line, bool on)
 static int pef_set_profile(struct fxs_line *line,
 			   const struct fxs_profile *profile)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	unsigned int on, off;
 
 	if (!slic)
@@ -1111,7 +1007,7 @@ static int pef_set_profile(struct fxs_line *line,
 
 static int pef_get_hook(struct fxs_line *line, bool *offhook)
 {
-	struct an7581_slic *slic = pef_slic;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 
 	if (!slic)
 		return -ENODEV;
@@ -1132,17 +1028,17 @@ static const struct fxs_slic_ops pef_ops = {
 	.set_profile	= pef_set_profile,
 };
 
-const struct fxs_slic_ops *an7581_slic_pef32001_ops(void)
+const struct fxs_slic_ops *pef32001_ops(void)
 {
 	return &pef_ops;
 }
 
-int an7581_slic_pef32001_probe(struct an7581_slic *slic)
+int pef32001_probe(struct slic_chip *slic)
 {
 	return pef_probe(slic);
 }
 
-void an7581_slic_pef32001_remove(struct an7581_slic *slic)
+void pef32001_remove(struct slic_chip *slic)
 {
 	pef_remove(slic);
 }

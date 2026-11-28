@@ -2,33 +2,19 @@
 /*
  * AN7581 FXS provider for fxs-core.
  *
- * The PCM engine and the SLIC backend keep their register-level code; this
- * file binds the PCM engine and whichever SLIC backend detects the hardware
- * to one generic FXS line.
+ * This module only binds the AN7581 PCM engine to whatever SLIC device
+ * slic-core has registered.  It does not know the board or the chip family.
  */
 
-#include <linux/module.h>
-#include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/fs.h>
-#include <linux/kmod.h>
-#include <linux/of.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/poll.h>
 
 #include "fxs.h"
-
 #include "an7581_pcm.h"
-
-/* The two SLIC backends are alternative modules.  Resolve whichever one
- * was loaded at runtime so the FXS provider has no hard dependency on both.
- */
-extern const struct fxs_slic_ops *an7581_slic_le9641_get_ops(void **priv);
-extern void an7581_slic_le9641_put(void);
-extern const struct fxs_slic_ops *an7581_slic_pef32001_get_ops(void **priv);
-extern void an7581_slic_pef32001_put(void);
-
-typedef const struct fxs_slic_ops *(*an7581_get_ops_fn)(void **priv);
-typedef void (*an7581_put_ops_fn)(void);
+#include "slic_core.h"
 
 static int an7581_pcm_open(struct fxs_line *line, struct file *file)
 {
@@ -77,118 +63,93 @@ static char *line_name = "line1";
 module_param(line_name, charp, 0444);
 MODULE_PARM_DESC(line_name, "FXS line name exposed through fxs-core");
 
-static const char *an7581_slic_module_name(void)
+static struct fxs_line *an7581_line;
+static struct slic_device *an7581_slic;
+
+static int an7581_attach(struct slic_device *slic)
 {
-	struct device_node *np;
+	if (an7581_line)
+		return 0;
 
-	np = of_find_compatible_node(NULL, NULL, "maxlinear,pef32001");
-	if (np) {
-		of_node_put(np);
-		return "an7581-slic-pef32001";
+	if (!slic_pcm_ready() || !an7581_pcm_fxs_ready())
+		return -EPROBE_DEFER;
+
+	an7581_line = fxs_register_line(NULL, line_name, THIS_MODULE,
+					slic->fxs_ops, slic->fxs_priv,
+					&an7581_pcm_ops, NULL);
+	if (IS_ERR(an7581_line)) {
+		int ret = PTR_ERR(an7581_line);
+
+		an7581_line = NULL;
+		return ret;
 	}
 
-	np = of_find_compatible_node(NULL, NULL, "fiberhome,hg5582a-le9641");
-	if (!np)
-		np = of_find_compatible_node(NULL, NULL, "microsemi,le9641");
-	if (np) {
-		of_node_put(np);
-		return "an7581-slic-le9641";
-	}
-
-	return NULL;
+	an7581_slic = slic;
+	pr_info("an7581-fxs: %s line registered\n", line_name);
+	return 0;
 }
 
-static struct fxs_line *an7581_line;
-static an7581_get_ops_fn an7581_get_ops;
-static an7581_put_ops_fn an7581_put_ops;
-static void *an7581_get_sym;
-static void *an7581_put_sym;
+static void an7581_detach(struct slic_device *slic)
+{
+	if (an7581_slic != slic)
+		return;
+
+	fxs_unregister_line(an7581_line);
+	an7581_line = NULL;
+	an7581_slic = NULL;
+}
+
+static int an7581_fxs_notify(struct notifier_block *nb, unsigned long event,
+			     void *data)
+{
+	struct slic_device *slic = data;
+	int ret;
+
+	switch (event) {
+	case SLIC_EVENT_DEVICE_ADD:
+		ret = an7581_attach(slic);
+		if (ret == -EPROBE_DEFER)
+			pr_warn("an7581-fxs: PCM not ready for %s\n",
+				dev_name(slic->dev));
+		else if (ret)
+			pr_err("an7581-fxs: attach failed: %d\n", ret);
+		break;
+	case SLIC_EVENT_DEVICE_REMOVE:
+		an7581_detach(slic);
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+static struct notifier_block an7581_fxs_nb = {
+	.notifier_call = an7581_fxs_notify,
+};
 
 static int __init an7581_fxs_init(void)
 {
-	const struct fxs_slic_ops *slic_ops;
-	const char *slic_module;
-	void *slic_priv = NULL;
-	const char *backend;
-	bool got_ops = false;
 	int ret;
 
 	if (!an7581_pcm_fxs_ready())
 		return -ENODEV;
 
-	/*
-	 * The SLIC backend is an alternative module selected by the board
-	 * device tree.  Ask modprobe for it here so that an7581-fxs remains
-	 * the only modules.d entry and brings up its own SLIC dependency.
-	 */
-	slic_module = an7581_slic_module_name();
-	if (slic_module) {
-		ret = request_module(slic_module);
-		if (ret)
-			pr_warn("an7581-fxs: request_module(%s) failed: %d\n",
-				slic_module, ret);
+	ret = slic_register_notifier(&an7581_fxs_nb);
+	if (ret) {
+		pr_err("an7581-fxs: notifier registration failed: %d\n", ret);
+		return ret;
 	}
 
-	an7581_get_sym = symbol_get(an7581_slic_pef32001_get_ops);
-	if (an7581_get_sym) {
-		an7581_get_ops = (an7581_get_ops_fn)an7581_get_sym;
-		an7581_put_sym = symbol_get(an7581_slic_pef32001_put);
-		an7581_put_ops = (an7581_put_ops_fn)an7581_put_sym;
-		backend = "PEF32001";
-	} else {
-		an7581_get_sym = symbol_get(an7581_slic_le9641_get_ops);
-		if (an7581_get_sym) {
-			an7581_get_ops = (an7581_get_ops_fn)an7581_get_sym;
-			an7581_put_sym = symbol_get(an7581_slic_le9641_put);
-			an7581_put_ops = (an7581_put_ops_fn)an7581_put_sym;
-			backend = "Le9641";
-		}
-	}
-
-	if (!an7581_get_ops) {
-		pr_err("an7581-fxs: no SLIC module loaded\n");
-		return -ENODEV;
-	}
-
-	slic_ops = an7581_get_ops(&slic_priv);
-	if (IS_ERR(slic_ops)) {
-		pr_err("an7581-fxs: no SLIC ops\n");
-		ret = PTR_ERR(slic_ops);
-		goto err_put;
-	}
-	got_ops = true;
-
-	an7581_line = fxs_register_line(NULL, line_name, THIS_MODULE,
-					slic_ops, slic_priv,
-					&an7581_pcm_ops, NULL);
-	if (IS_ERR(an7581_line)) {
-		ret = PTR_ERR(an7581_line);
-		goto err_put;
-	}
-
-	pr_info("an7581-fxs: %s line (%s backend)\n", line_name, backend);
 	return 0;
-
-err_put:
-	if (got_ops && an7581_put_ops)
-		an7581_put_ops();
-	if (an7581_put_sym)
-		symbol_put_addr(an7581_put_sym);
-	if (an7581_get_sym)
-		symbol_put_addr(an7581_get_sym);
-	return ret;
 }
 
 static void __exit an7581_fxs_exit(void)
 {
-	fxs_unregister_line(an7581_line);
-	an7581_line = NULL;
-	if (an7581_put_ops)
-		an7581_put_ops();
-	if (an7581_put_sym)
-		symbol_put_addr(an7581_put_sym);
-	if (an7581_get_sym)
-		symbol_put_addr(an7581_get_sym);
+	slic_unregister_notifier(&an7581_fxs_nb);
+	if (an7581_line) {
+		fxs_unregister_line(an7581_line);
+		an7581_line = NULL;
+		an7581_slic = NULL;
+	}
 }
 
 module_init(an7581_fxs_init);

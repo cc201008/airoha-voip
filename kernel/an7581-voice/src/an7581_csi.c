@@ -12,11 +12,14 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 
 #include "an7581_csi.h"
+#include "slic_core.h"
 
 #define AN7581_CSI_CFG		0x00
 #define AN7581_CSI_TXRX		0x04
@@ -32,10 +35,21 @@
 #define AN7581_CSI_CFG_VAL	0x0f000010u
 #define AN7581_CSI_EN_VAL	0x19
 
+#define AN7581_CSI_NP_SCU_IFACE_MODE	0x094
+#define AN7581_CSI_NP_SCU_RESET		0x834
+#define AN7581_CSI_NP_SCU_RESET_CSI	BIT(4)
+#define AN7581_CSI_CHIP_SCU_CLKSRC	0x218
+#define AN7581_CSI_CHIP_SCU_CLKSRC_MASK	0x002f3300u
+#define AN7581_CSI_CHIP_SCU_CLKSRC_VAL	0x00001000u
+#define AN7581_CSI_CHIP_SCU_PINMUX	0x1d0
+#define AN7581_CSI_CHIP_SCU_PINMUX_MASK	0x00000c01u
+#define AN7581_CSI_CHIP_SCU_PINMUX_VAL	0x00000c01u
+
 struct an7581_csi {
 	struct device *dev;
 	void __iomem *base;
 	struct mutex lock;
+	struct slic_transport *transport;
 };
 
 static unsigned int gap_us = 1000;
@@ -214,6 +228,128 @@ void an7581_csi_put(struct an7581_csi *csi)
 		module_put(THIS_MODULE);
 }
 EXPORT_SYMBOL_GPL(an7581_csi_put);
+
+static int an7581_csi_bus_read(void *priv, u32 addr, void *buf, size_t len)
+{
+	return an7581_csi_read(priv, 0xbe, addr, buf, len);
+}
+
+static int an7581_csi_bus_write(void *priv, u32 addr, const void *buf,
+				size_t len)
+{
+	return an7581_csi_write(priv, 0x7e, addr, buf, len);
+}
+
+static int an7581_csi_bus_enable(void *priv)
+{
+	return an7581_csi_enable(priv);
+}
+
+static const struct slic_transport_ops an7581_csi_transport_ops = {
+	.read = an7581_csi_bus_read,
+	.write = an7581_csi_bus_write,
+	.enable = an7581_csi_bus_enable,
+};
+
+static int an7581_csi_probe(struct platform_device *pdev)
+{
+	struct an7581_csi *csi;
+	struct regmap *np_scu, *chip_scu;
+	int ret;
+
+	csi = an7581_csi_get(&pdev->dev, "csi");
+	if (IS_ERR(csi))
+		return PTR_ERR(csi);
+
+	np_scu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node, "airoha,scu");
+	if (IS_ERR(np_scu))
+		np_scu = NULL;
+	chip_scu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
+						  "airoha,chip-scu");
+	if (IS_ERR(chip_scu))
+		chip_scu = NULL;
+
+	if (chip_scu) {
+		ret = regmap_update_bits(chip_scu, AN7581_CSI_CHIP_SCU_CLKSRC,
+					 AN7581_CSI_CHIP_SCU_CLKSRC_MASK,
+					 AN7581_CSI_CHIP_SCU_CLKSRC_VAL);
+		if (ret)
+			goto err_put;
+		ret = regmap_update_bits(chip_scu, AN7581_CSI_CHIP_SCU_PINMUX,
+					 AN7581_CSI_CHIP_SCU_PINMUX_MASK,
+					 AN7581_CSI_CHIP_SCU_PINMUX_VAL);
+		if (ret)
+			goto err_put;
+	}
+
+	if (np_scu) {
+		ret = regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_IFACE_MODE,
+					 0xf, 0x5);
+		if (ret)
+			goto err_put;
+	}
+
+	ret = an7581_csi_enable(csi);
+	if (ret)
+		goto err_put;
+
+	if (np_scu) {
+		regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
+				   AN7581_CSI_NP_SCU_RESET_CSI,
+				   AN7581_CSI_NP_SCU_RESET_CSI);
+		msleep(5);
+		regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
+				   AN7581_CSI_NP_SCU_RESET_CSI, 0);
+		msleep(5);
+	}
+
+	ret = an7581_csi_enable(csi);
+	if (ret)
+		goto err_put;
+
+	platform_set_drvdata(pdev, csi);
+
+	csi->transport = slic_register_transport(pdev->dev.of_node,
+						 &an7581_csi_transport_ops,
+						 csi, THIS_MODULE);
+	if (IS_ERR(csi->transport)) {
+		ret = PTR_ERR(csi->transport);
+		goto err_put;
+	}
+
+	return 0;
+
+err_put:
+	an7581_csi_put(csi);
+	return ret;
+}
+
+static void an7581_csi_remove(struct platform_device *pdev)
+{
+	struct an7581_csi *csi = platform_get_drvdata(pdev);
+
+	if (!csi)
+		return;
+
+	slic_unregister_transport(csi->transport);
+	an7581_csi_put(csi);
+}
+
+static const struct of_device_id an7581_csi_of_match[] = {
+	{ .compatible = "airoha,an7581-csi" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, an7581_csi_of_match);
+
+static struct platform_driver an7581_csi_driver = {
+	.probe = an7581_csi_probe,
+	.remove = an7581_csi_remove,
+	.driver = {
+		.name = "an7581-csi",
+		.of_match_table = an7581_csi_of_match,
+	},
+};
+module_platform_driver(an7581_csi_driver);
 
 MODULE_DESCRIPTION("Airoha AN7581 CSI transport");
 MODULE_LICENSE("GPL");

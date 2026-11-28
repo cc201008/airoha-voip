@@ -23,7 +23,7 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
-#include "an7581_slic.h"
+#include "slic_chip.h"
 
 
 /* MPI opcodes (read opcode = write opcode + 1) */
@@ -117,20 +117,20 @@ static const u8 ring_profile[] = {
 	0xaa, 0x02, 0x0e, 0x00,
 };
 
-static struct an7581_slic *slic_dbg;
+static struct slic_chip *slic_dbg;
 
-static int slic_cmd(struct an7581_slic *slic, u8 ec, u8 opcode,
+static int slic_cmd(struct slic_chip *slic, u8 ec, u8 opcode,
 		    const u8 *data, size_t len)
 {
-	return an7581_zsi_write_reg(slic->zsi, ec, opcode, data, len);
+	return slic_transport_write(slic->transport, (ec << 8) | opcode, data, len);
 }
 
-static int slic_cmd1(struct an7581_slic *slic, u8 ec, u8 opcode, u8 v)
+static int slic_cmd1(struct slic_chip *slic, u8 ec, u8 opcode, u8 v)
 {
 	return slic_cmd(slic, ec, opcode, &v, 1);
 }
 
-static int slic_stream_profile(struct an7581_slic *slic, u8 ec,
+static int slic_stream_profile(struct slic_chip *slic, u8 ec,
 			       const char *what, const u8 *profile,
 			       size_t profile_len)
 {
@@ -142,12 +142,12 @@ static int slic_stream_profile(struct an7581_slic *slic, u8 ec,
 		return -EINVAL;
 
 	if (ec) {
-		ret = an7581_zsi_write(slic->zsi, sel, sizeof(sel));
+		ret = slic_transport_write_raw(slic->transport, sel, sizeof(sel));
 		if (ret)
 			return ret;
 	}
-	ret = an7581_zsi_write(slic->zsi, profile + VP_PROFILE_DATA_START,
-			       mpi_len);
+	ret = slic_transport_write_raw(slic->transport,
+				 profile + VP_PROFILE_DATA_START, mpi_len);
 	if (ret)
 		dev_err(slic->dev, "profile '%s' failed: %d\n", what, ret);
 	return ret;
@@ -156,13 +156,13 @@ static int slic_stream_profile(struct an7581_slic *slic, u8 ec,
 #define slic_stream(slic, ec, what, prof) \
 	slic_stream_profile((slic), (ec), (what), (prof), sizeof(prof))
 
-int an7581_slic_zarlink_detect(struct an7581_slic *slic)
+int le9641_detect(struct slic_chip *slic)
 {
 	u8 id[2];
 	int ret;
 
-	ret = an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_RCNPCN_RD,
-				  id, sizeof(id));
+	ret = slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_RCNPCN_RD,
+				    id, sizeof(id));
 	if (ret)
 		return ret;
 
@@ -170,18 +170,18 @@ int an7581_slic_zarlink_detect(struct an7581_slic *slic)
 	slic->pcn = id[1];
 
 	if (id[0] == VP886_RCN_LE964X && id[1] == VP886_PCN_LE9641) {
-		slic->type = AN7581_SLIC_LE9641;
+		slic->type = SLIC_CHIP_LE9641;
 		return 0;
 	}
 	if (id[0] == VP886_RCN_LE964X && id[1] == VP886_PCN_LE9642) {
-		slic->type = AN7581_SLIC_LE9642;
+		slic->type = SLIC_CHIP_LE9642;
 		return 0;
 	}
 
 	return -ENODEV;
 }
 
-static int slic_set_feed(struct an7581_slic *slic)
+static int slic_set_feed(struct slic_chip *slic)
 {
 	const u8 *dc_mpi = dc_profile + VP_PROFILE_DATA_START;
 	u8 dc[2] = { dc_mpi[1], (u8)((dc_mpi[2] & ~0x1f) | (feed_ila & 0x1f)) };
@@ -205,14 +205,14 @@ static int slic_set_feed(struct an7581_slic *slic)
 			calctrl, sizeof(calctrl));
 }
 
-static int slic_set_state(struct an7581_slic *slic, u8 state, bool codec)
+static int slic_set_state(struct slic_chip *slic, u8 state, bool codec)
 {
 	u8 v = state | (codec ? VP886_STATE_CODEC : 0);
 
 	return slic_cmd1(slic, VP886_EC_1, VP886_R_STATE_WRT, v);
 }
 
-static int slic_program_slots(struct an7581_slic *slic)
+static int slic_program_slots(struct slic_chip *slic)
 {
 	unsigned int tx = slic->bus_slot;
 	int ret;
@@ -225,7 +225,7 @@ static int slic_program_slots(struct an7581_slic *slic)
 	return slic_cmd1(slic, VP886_EC_1, VP886_R_RXSLOT_WRT, slic->bus_slot);
 }
 
-static int slic_audio_on(struct an7581_slic *slic)
+static int slic_audio_on(struct slic_chip *slic)
 {
 	u8 gr[2] = { 0xa8, 0x71 };	/* OEM -6 dB receive gain */
 	int ret;
@@ -250,13 +250,13 @@ static int slic_audio_on(struct an7581_slic *slic)
 	return slic_cmd1(slic, VP886_EC_1, VP886_R_VPGAIN_WRT, 0x00);
 }
 
-static int slic_init(struct an7581_slic *slic)
+static int slic_init(struct slic_chip *slic)
 {
 	u8 devmode;
 	int ret;
 
-	if (slic->type == AN7581_SLIC_UNKNOWN) {
-		ret = an7581_slic_zarlink_detect(slic);
+	if (slic->type == SLIC_CHIP_UNKNOWN) {
+		ret = le9641_detect(slic);
 		if (ret)
 			return ret;
 	}
@@ -285,7 +285,8 @@ static int slic_init(struct an7581_slic *slic)
 	if (ret)
 		return ret;
 
-	ret = an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_DEVMODE_RD,
+	ret = slic_transport_read(slic->transport,
+				  (VP886_EC_1 << 8) | VP886_R_DEVMODE_RD,
 				  &devmode, 1);
 	if (ret)
 		return ret;
@@ -303,12 +304,12 @@ static int slic_init(struct an7581_slic *slic)
 	return 0;
 }
 
-static int slic_read_hook(struct an7581_slic *slic, bool *offhook)
+static int slic_read_hook(struct slic_chip *slic, bool *offhook)
 {
 	u8 sig[VP886_SIGREG_LEN];
 	int ret;
 
-	ret = an7581_zsi_read_reg(slic->zsi, 0, VP886_R_SIGREG_RD,
+	ret = slic_transport_read(slic->transport, VP886_R_SIGREG_RD,
 				  sig, sizeof(sig));
 	if (ret)
 		return ret;
@@ -318,7 +319,7 @@ static int slic_read_hook(struct an7581_slic *slic, bool *offhook)
 
 static void slic_hook_work(struct work_struct *work)
 {
-	struct an7581_slic *slic = container_of(work, struct an7581_slic,
+	struct slic_chip *slic = container_of(work, struct slic_chip,
 						 hook_work.work);
 	u8 sig[VP886_SIGREG_LEN] = { 0 };
 	bool offhook;
@@ -348,7 +349,7 @@ static void slic_hook_work(struct work_struct *work)
 			}
 		}
 
-		if (!an7581_zsi_read_reg(slic->zsi, 0, VP886_R_SIGREG_RD,
+		if (!slic_transport_read(slic->transport, VP886_R_SIGREG_RD,
 					 sig, sizeof(sig))) {
 			offhook = !!(sig[0] & VP886_SIGREG_HOOK);
 			if (offhook == slic->hook_offhook) {
@@ -392,7 +393,7 @@ static void zarlink_hook_cb(void *data, bool offhook)
 
 static int zarlink_init(struct fxs_line *line)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	int ret;
 
 	if (!slic)
@@ -411,7 +412,7 @@ static int zarlink_init(struct fxs_line *line)
 
 static void zarlink_exit(struct fxs_line *line)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 
 	if (!slic)
 		return;
@@ -426,7 +427,7 @@ static void zarlink_exit(struct fxs_line *line)
 
 static int zarlink_set_ring(struct fxs_line *line, bool on)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	int ret;
 
 	if (!slic)
@@ -453,7 +454,7 @@ static int zarlink_set_ring(struct fxs_line *line, bool on)
 
 static int zarlink_set_active(struct fxs_line *line, bool on)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 	int ret;
 
 	if (!slic)
@@ -471,7 +472,7 @@ static int zarlink_set_active(struct fxs_line *line, bool on)
 
 static int zarlink_get_hook(struct fxs_line *line, bool *offhook)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = fxs_line_get_slic_priv(line);
 
 	if (!slic)
 		return -ENODEV;
@@ -492,23 +493,22 @@ static const struct fxs_slic_ops zarlink_ops = {
 	.get_hook	= zarlink_get_hook,
 };
 
-static void slic_dump(struct an7581_slic *slic)
+static void slic_dump(struct slic_chip *slic)
 {
 	u8 devmode = 0, state = 0, opfunc = 0, tx = 0, rx = 0;
 	u8 sig[VP886_SIGREG_LEN] = { 0 };
 
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_DEVMODE_RD,
-			    &devmode, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_STATE_RD,
-			    &state, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_OPFUNC_RD,
-			    &opfunc, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_TXSLOT_RD,
-			    &tx, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_RXSLOT_RD,
-			    &rx, 1);
-	an7581_zsi_read_reg(slic->zsi, 0, VP886_R_SIGREG_RD,
-			    sig, sizeof(sig));
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_DEVMODE_RD,
+				    &devmode, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_STATE_RD,
+				    &state, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_OPFUNC_RD,
+				    &opfunc, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_TXSLOT_RD,
+				    &tx, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_RXSLOT_RD,
+				    &rx, 1);
+	slic_transport_read(slic->transport, VP886_R_SIGREG_RD, sig, sizeof(sig));
 
 	dev_info(slic->dev,
 		 "slic id=%02x/%02x devmode=%02x state=%02x opfunc=%02x tx=%u rx=%u sig=%*ph\n",
@@ -519,7 +519,7 @@ static void slic_dump(struct an7581_slic *slic)
 static ssize_t slic_proc_write(struct file *file, const char __user *ubuf,
 			       size_t count, loff_t *ppos)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = slic_dbg;
 	char *buf, *cmd;
 	int ret = 0;
 
@@ -533,7 +533,7 @@ static ssize_t slic_proc_write(struct file *file, const char __user *ubuf,
 
 	mutex_lock(&slic->lock);
 	if (!strcmp(cmd, "detect")) {
-		ret = an7581_slic_zarlink_detect(slic);
+		ret = le9641_detect(slic);
 	} else if (!strcmp(cmd, "init")) {
 		ret = slic_init(slic);
 	} else if (!strcmp(cmd, "audio")) {
@@ -566,7 +566,7 @@ static ssize_t slic_proc_write(struct file *file, const char __user *ubuf,
 static ssize_t slic_proc_read(struct file *file, char __user *ubuf,
 			      size_t count, loff_t *ppos)
 {
-	struct an7581_slic *slic = slic_dbg;
+	struct slic_chip *slic = slic_dbg;
 	char buf[128];
 	u8 state = 0, opfunc = 0, tx = 0, rx = 0;
 	u8 sig[VP886_SIGREG_LEN] = { 0 };
@@ -577,16 +577,15 @@ static ssize_t slic_proc_read(struct file *file, char __user *ubuf,
 		return -ENODEV;
 
 	mutex_lock(&slic->lock);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_STATE_RD,
-			    &state, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_OPFUNC_RD,
-			    &opfunc, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_TXSLOT_RD,
-			    &tx, 1);
-	an7581_zsi_read_reg(slic->zsi, VP886_EC_1, VP886_R_RXSLOT_RD,
-			    &rx, 1);
-	an7581_zsi_read_reg(slic->zsi, 0, VP886_R_SIGREG_RD,
-			    sig, sizeof(sig));
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_STATE_RD,
+				    &state, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_OPFUNC_RD,
+				    &opfunc, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_TXSLOT_RD,
+				    &tx, 1);
+	slic_transport_read(slic->transport, (VP886_EC_1 << 8) | VP886_R_RXSLOT_RD,
+				    &rx, 1);
+	slic_transport_read(slic->transport, VP886_R_SIGREG_RD, sig, sizeof(sig));
 	offhook = !!(sig[0] & VP886_SIGREG_HOOK);
 	len = scnprintf(buf, sizeof(buf),
 			"id=%02x/%02x state=%02x opfunc=%02x tx=%u rx=%u hook=%s\n",
@@ -602,25 +601,25 @@ static const struct proc_ops slic_proc_ops = {
 	.proc_write = slic_proc_write,
 };
 
-int an7581_slic_zarlink_probe(struct an7581_slic *slic)
+int le9641_probe(struct slic_chip *slic)
 {
 	slic_dbg = slic;
 	INIT_DELAYED_WORK(&slic->hook_work, slic_hook_work);
-	proc_create(AN7581_SLIC_DRV_NAME, 0644, NULL, &slic_proc_ops);
+	proc_create("le9641", 0644, NULL, &slic_proc_ops);
 	schedule_delayed_work(&slic->hook_work, msecs_to_jiffies(50));
 	dev_info(slic->dev, "Zarlink backend ready (bus slot %d)\n",
 		 slic->bus_slot);
 	return 0;
 }
 
-void an7581_slic_zarlink_remove(struct an7581_slic *slic)
+void le9641_remove(struct slic_chip *slic)
 {
 	cancel_delayed_work_sync(&slic->hook_work);
-	remove_proc_entry(AN7581_SLIC_DRV_NAME, NULL);
+	remove_proc_entry("le9641", NULL);
 	slic_dbg = NULL;
 }
 
-const struct fxs_slic_ops *an7581_slic_zarlink_ops(void)
+const struct fxs_slic_ops *le9641_ops(void)
 {
 	return &zarlink_ops;
 }
