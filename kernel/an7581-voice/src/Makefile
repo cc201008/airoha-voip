@@ -12,10 +12,10 @@ obj-m += an7581-pcm.o
 an7581-pcm-objs := an7581_pcm.o echo.o
 
 obj-m += le9641.o
-le9641-objs := le9641_drv.o le9641_core.o
+le9641-objs := le9641_drv.o le9641_regs.o le9641_profile.o le9641_hook.o le9641_ring.o le9641_proc.o le9641_core.o
 
 obj-m += pef32001.o
-pef32001-objs := pef32001_drv.o pef32001_core.o
+pef32001-objs := pef32001_drv.o pef32001_access.o pef32001_bbd.o pef32001_alm.o
 
 obj-m += an7581-fxs.o
 an7581-fxs-objs := an7581_fxs.o

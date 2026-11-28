@@ -2,7 +2,7 @@
 /*
  * Zarlink Le9641/Le9642 platform glue.
  *
- * The VP886 protocol lives in le9641_core.c.  This file only matches the
+ * The VP886 protocol lives in le9641_regs.c, profile.c, hook.c and ring.c.  This file only matches the
  * SLIC device tree node, resolves the generic ZSI transport and registers
  * the chip with slic-core.
  */
@@ -15,6 +15,7 @@
 
 #include "slic_chip.h"
 #include "slic_core.h"
+#include "le9641.h"
 
 static int le9641_drv_probe(struct platform_device *pdev)
 {
