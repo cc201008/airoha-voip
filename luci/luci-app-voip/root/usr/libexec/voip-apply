@@ -753,14 +753,40 @@ fix_fxs_permissions() {
 
 ensure_tone_zone() {
     local f="$AST/indications.conf"
+    local country
 
     [ -f "$f" ] || return 0
-    grep -q '^country=cn' "$f" && return 0
-    sed -i 's/^country=us/country=cn/' "$f"
-    if grep -q '^country=cn' "$f"; then
+    country=$(get config.country)
+    [ -n "$country" ] || country=cn
+    grep -q "^country=$country" "$f" && return 0
+    sed -i "s/^country=.*/country=$country/" "$f"
+    if grep -q "^country=$country" "$f"; then
         TONE_ZONE_CHANGED=1
-        log "indications: country=cn"
+        log "indications: country=$country"
     fi
+}
+
+ring_cadence_for_country() {
+    case "$1" in
+    us) echo "2000,4000" ;;
+    uk) echo "400,200,400,2000" ;;
+    cn|*) echo "1000,4000" ;;
+    esac
+}
+
+apply_ring_cadence() {
+    local country cadence f
+
+    country=$(get config.country)
+    [ -n "$country" ] || country=cn
+    cadence=$(ring_cadence_for_country "$country")
+
+    for f in /sys/class/fxs/fxs[0-9]*; do
+        [ -w "$f/ring_cadence" ] || continue
+        if echo "$cadence" > "$f/ring_cadence" 2>/dev/null; then
+            log "ring cadence: $country $cadence"
+        fi
+    done
 }
 
 reload_asterisk() {
@@ -963,6 +989,7 @@ case "${1:-apply}" in
         write_dialplan
         write_fxs
         fix_fxs_permissions
+        apply_ring_cadence
         ;;
     apply|reload)
         acquire_lock
@@ -974,6 +1001,7 @@ case "${1:-apply}" in
         write_dialplan
         write_fxs
         fix_fxs_permissions
+        apply_ring_cadence
         reload_network
         apply_link_qos
         if [ "$(get network.enabled)" = 1 ] && wait_voip_ip >/dev/null 2>&1; then
@@ -989,6 +1017,7 @@ case "${1:-apply}" in
             wait_voip_ip >/dev/null 2>&1 || true
             apply_link_qos
         fi
+        apply_ring_cadence
         write_pjsip
         reload_asterisk
         log "hotplug: voip ip=$(get_bind_ip)"
@@ -999,6 +1028,7 @@ case "${1:-apply}" in
         ensure_tone_zone
         write_pjsip
         fix_fxs_permissions
+        apply_ring_cadence
         apply_link_qos
         /etc/init.d/asterisk restart >/dev/null 2>&1 || true
         sleep 1

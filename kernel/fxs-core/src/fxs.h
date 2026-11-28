@@ -61,12 +61,17 @@ struct fxs_status {
 	__u32 reserved[4];
 };
 
-struct fxs_profile {
+#define FXS_RING_CADENCE_MAX	4
+
+struct fxs_ring_component {
+	__u32 on_ms;
+	__u32 off_ms;
+};
+
+struct fxs_ring_cadence {
 	__u32 version;
-	__s32 tx_gain_q15;
-	__s32 rx_gain_q15;
-	__u32 ring_cadence_ms;	/* 0 = backend default */
-	__u32 reserved[5];
+	__u32 components;	/* 1..FXS_RING_CADENCE_MAX */
+	struct fxs_ring_component component[FXS_RING_CADENCE_MAX];
 };
 
 struct fxs_event {
@@ -81,7 +86,7 @@ struct fxs_event {
 #define FXS_IOC_SET_RING	_IOW(FXS_IOC_MAGIC, 0x02, int)
 #define FXS_IOC_SET_ACTIVE	_IOW(FXS_IOC_MAGIC, 0x03, int)
 #define FXS_IOC_GET_HOOK	_IOR(FXS_IOC_MAGIC, 0x04, int)
-#define FXS_IOC_SET_PROFILE	_IOW(FXS_IOC_MAGIC, 0x05, struct fxs_profile)
+#define FXS_IOC_SET_RING_CADENCE	_IOW(FXS_IOC_MAGIC, 0x0b, struct fxs_ring_cadence)
 #define FXS_IOC_GET_EVENT	_IOR(FXS_IOC_MAGIC, 0x06, struct fxs_event)
 #define FXS_IOC_CLAIM		_IOW(FXS_IOC_MAGIC, 0x07, int)
 #define FXS_IOC_RELEASE		_IO(FXS_IOC_MAGIC, 0x08)
@@ -100,8 +105,8 @@ struct fxs_slic_ops {
 	int (*set_ring)(struct fxs_line *line, bool on);
 	int (*set_active)(struct fxs_line *line, bool on);
 	int (*get_hook)(struct fxs_line *line, bool *offhook);
-	int (*set_profile)(struct fxs_line *line,
-			   const struct fxs_profile *profile);
+	int (*set_ring_cadence)(struct fxs_line *line,
+				const struct fxs_ring_cadence *cadence);
 };
 
 struct fxs_pcm_ops {

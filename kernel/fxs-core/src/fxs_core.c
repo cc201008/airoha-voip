@@ -74,6 +74,7 @@ struct fxs_line {
 	u32			state;
 	bool			ringing;
 	bool			active;
+	struct fxs_ring_cadence ring_cadence;
 	bool			removing;
 
 	struct list_head	list;
@@ -377,21 +378,64 @@ static int fxs_get_hook(struct fxs_line *line, unsigned long arg)
 	return put_user(hook ? 1 : 0, (int __user *)arg);
 }
 
-static int fxs_set_profile(struct fxs_line *line, unsigned long arg)
-{
-	struct fxs_profile profile;
-	int ret;
+#define FXS_RING_MIN_MS	50
+#define FXS_RING_MAX_MS	10000
 
-	if (copy_from_user(&profile, (void __user *)arg, sizeof(profile)))
-		return -EFAULT;
-	if (profile.version != 1)
+/* Power-on fallback only.  Country cadence is applied by voip-apply. */
+static const struct fxs_ring_cadence fxs_default_ring_cadence = {
+	.version = 1,
+	.components = 1,
+	.component[0] = { .on_ms = 1000, .off_ms = 4000 },
+};
+
+static int fxs_validate_ring_cadence(const struct fxs_ring_cadence *cadence)
+{
+	unsigned int i;
+
+	if (cadence->version != 1)
+		return -EINVAL;
+	if (!cadence->components ||
+	    cadence->components > FXS_RING_CADENCE_MAX)
 		return -EINVAL;
 
+	for (i = 0; i < cadence->components; i++) {
+		if (cadence->component[i].on_ms < FXS_RING_MIN_MS ||
+		    cadence->component[i].on_ms > FXS_RING_MAX_MS ||
+		    cadence->component[i].off_ms < FXS_RING_MIN_MS ||
+		    cadence->component[i].off_ms > FXS_RING_MAX_MS)
+			return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int fxs_apply_ring_cadence(struct fxs_line *line,
+				  const struct fxs_ring_cadence *cadence)
+{
+	int ret = 0;
+
+	if (line->slic && line->slic->set_ring_cadence)
+		ret = line->slic->set_ring_cadence(line, cadence);
+	if (!ret)
+		line->ring_cadence = *cadence;
+
+	return ret;
+}
+
+static int fxs_set_ring_cadence(struct fxs_line *line, unsigned long arg)
+{
+	struct fxs_ring_cadence cadence;
+	int ret;
+
+	if (copy_from_user(&cadence, (void __user *)arg, sizeof(cadence)))
+		return -EFAULT;
+
+	ret = fxs_validate_ring_cadence(&cadence);
+	if (ret)
+		return ret;
+
 	mutex_lock(&line->lock);
-	if (!line->slic || !line->slic->set_profile)
-		ret = -EOPNOTSUPP;
-	else
-		ret = line->slic->set_profile(line, &profile);
+	ret = fxs_apply_ring_cadence(line, &cadence);
 	mutex_unlock(&line->lock);
 
 	return ret;
@@ -499,10 +543,10 @@ static int fxs_do_ioctl(struct fxs_line *line, unsigned int cmd,
 		if (!control)
 			return -ENOTTY;
 		return fxs_get_hook(line, arg);
-	case FXS_IOC_SET_PROFILE:
+	case FXS_IOC_SET_RING_CADENCE:
 		if (!control)
 			return -ENOTTY;
-		return fxs_set_profile(line, arg);
+		return fxs_set_ring_cadence(line, arg);
 	case FXS_IOC_CLAIM:
 		if (!control)
 			return -ENOTTY;
@@ -671,6 +715,14 @@ struct fxs_line *fxs_register_line(struct device *dev, const char *name,
 	mutex_lock(&fxs_lines_lock);
 	list_add_tail(&line->list, &fxs_lines);
 	mutex_unlock(&fxs_lines_lock);
+
+	line->ring_cadence = fxs_default_ring_cadence;
+	if (slic->set_ring_cadence) {
+		ret = slic->set_ring_cadence(line, &line->ring_cadence);
+		if (ret)
+			pr_warn("fxs-core: %s: default ring cadence rejected: %d\n",
+				line->name, ret);
+	}
 
 	if (slic->init) {
 		ret = slic->init(line);
@@ -862,8 +914,89 @@ static ssize_t active_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(active);
 
+static ssize_t ring_cadence_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct fxs_line *line = dev_get_drvdata(dev);
+	char text[128];
+	unsigned int i, len = 0;
+
+	mutex_lock(&line->lock);
+	for (i = 0; i < line->ring_cadence.components; i++) {
+		len += scnprintf(text + len, sizeof(text) - len, "%s%u,%u",
+				 i ? "," : "",
+				 line->ring_cadence.component[i].on_ms,
+				 line->ring_cadence.component[i].off_ms);
+		if (len >= sizeof(text))
+			break;
+	}
+	mutex_unlock(&line->lock);
+
+	if (!len)
+		return sysfs_emit(buf, "\n");
+
+	return sysfs_emit(buf, "%s\n", text);
+}
+
+static ssize_t ring_cadence_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct fxs_line *line = dev_get_drvdata(dev);
+	struct fxs_ring_cadence cadence = { .version = 1 };
+	char *copy, *cur, *token;
+	unsigned int values[FXS_RING_CADENCE_MAX * 2];
+	unsigned int nvalues = 0;
+	int ret;
+
+	copy = kstrdup(buf, GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+
+	cur = copy;
+	while ((token = strsep(&cur, ",")) != NULL) {
+		unsigned int value;
+
+		token = strim(token);
+		if (!*token || kstrtouint(token, 0, &value) ||
+		    nvalues >= ARRAY_SIZE(values)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		values[nvalues++] = value;
+	}
+
+	if (!nvalues || nvalues % 2 || nvalues / 2 > FXS_RING_CADENCE_MAX) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	cadence.components = nvalues / 2;
+	for (unsigned int i = 0; i < cadence.components; i++) {
+		cadence.component[i].on_ms = values[i * 2];
+		cadence.component[i].off_ms = values[i * 2 + 1];
+	}
+
+	ret = fxs_validate_ring_cadence(&cadence);
+	if (ret)
+		goto out;
+
+	mutex_lock(&line->lock);
+	ret = fxs_apply_ring_cadence(line, &cadence);
+	mutex_unlock(&line->lock);
+	if (ret)
+		goto out;
+
+	ret = count;
+out:
+	kfree(copy);
+	return ret;
+}
+static DEVICE_ATTR_RW(ring_cadence);
+
 static struct attribute *fxs_line_attrs[] = {
 	&dev_attr_line_name.attr,
+	&dev_attr_ring_cadence.attr,
 	&dev_attr_state.attr,
 	&dev_attr_hook.attr,
 	&dev_attr_ringing.attr,

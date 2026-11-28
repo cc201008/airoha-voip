@@ -377,6 +377,15 @@ return view.extend({
 		o.rmempty = false;
 		o.description = _('Changing this requires an Asterisk restart.');
 
+		o = s.option(form.ListValue, 'country', _('Country/region'),
+			_('Selects the ring cadence used on the FXS port.'));
+		o.default = 'cn';
+		o.value('cn', _('China (1 s on / 4 s off)'));
+		o.value('us', _('United States (2 s on / 4 s off)'));
+		o.value('uk', _('United Kingdom (0.4 s / 0.2 s / 0.4 s / 2 s)'));
+		o.rmempty = false;
+
+
 		o = s.option(form.Value, 'dial_timeout', _('Dial timeout (s)'));
 		o.datatype = 'uinteger';
 		o.default = '60';

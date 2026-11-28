@@ -25,30 +25,17 @@ void slic_hook_work(struct work_struct *work)
 						 hook_work.work);
 	u8 sig[VP886_SIGREG_LEN] = { 0 };
 	bool offhook;
-	bool in_gap = true;
 
 	if (slic->initialised) {
 		mutex_lock(&slic->lock);
 
 		/*
-		 * The ring voltage corrupts the SIGREG hook bit, so only
-		 * sample the hook during the silent part of the cadence.
+		 * The ring voltage corrupts the SIGREG hook bit.  Only sample
+		 * the hook while the ring cadence is in its silent phase.
 		 */
-		if (slic->ringing) {
-			unsigned int phase = slic->ring_tick %
-				slic->ring_period_ticks;
-
-			in_gap = phase >= slic->ring_on_ticks;
-			if (phase == 0)
-				slic_set_state(slic, VP886_SS_BAL_RING, false);
-			else if (phase == slic->ring_on_ticks)
-				slic_set_state(slic, VP886_SS_IDLE, true);
-
-			slic->ring_tick++;
-			if (!in_gap) {
-				mutex_unlock(&slic->lock);
-				goto out;
-			}
+		if (slic->ringing && slic->ring_on) {
+			mutex_unlock(&slic->lock);
+			goto out;
 		}
 
 		if (!slic_transport_read(slic->transport, VP886_R_SIGREG_RD,
@@ -61,6 +48,8 @@ void slic_hook_work(struct work_struct *work)
 				slic->hook_offhook = offhook;
 				if (offhook && slic->ringing) {
 					slic->ringing = false;
+					slic->ring_on = false;
+					cancel_delayed_work(&slic->ring_work);
 					slic_set_state(slic, VP886_SS_IDLE, true);
 				}
 				slic->hook_changed = true;
@@ -75,7 +64,7 @@ void slic_hook_work(struct work_struct *work)
 	}
 out:
 	{
-		unsigned int tick = RING_TICK_MS;
+		unsigned int tick = HOOK_TICK_MS;
 
 		if (!slic->ringing && slic->hook_offhook)
 			tick = HOOK_OFFHOOK_TICK_MS;
@@ -83,7 +72,7 @@ out:
 	}
 }
 
-static void zarlink_hook_cb(void *data, bool offhook)
+void zarlink_hook_cb(void *data, bool offhook)
 {
 	struct fxs_event event = {
 		.type = FXS_EV_HOOK,
@@ -93,37 +82,16 @@ static void zarlink_hook_cb(void *data, bool offhook)
 	fxs_event_push(data, &event);
 }
 
-int zarlink_init(struct fxs_line *line)
+int zarlink_get_hook(struct fxs_line *line, bool *offhook)
 {
 	struct slic_chip *slic = fxs_line_get_slic_priv(line);
-	int ret;
 
 	if (!slic)
 		return -ENODEV;
 
 	mutex_lock(&slic->lock);
-	ret = slic_init(slic);
-	if (!ret) {
-		slic->hook_cb = zarlink_hook_cb;
-		slic->hook_data = line;
-	}
+	*offhook = slic->hook_offhook;
 	mutex_unlock(&slic->lock);
 
-	return ret;
+	return 0;
 }
-
-void zarlink_exit(struct fxs_line *line)
-{
-	struct slic_chip *slic = fxs_line_get_slic_priv(line);
-
-	if (!slic)
-		return;
-
-	mutex_lock(&slic->lock);
-	if (slic->hook_data == line) {
-		slic->hook_cb = NULL;
-		slic->hook_data = NULL;
-	}
-	mutex_unlock(&slic->lock);
-}
-

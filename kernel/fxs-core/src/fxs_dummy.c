@@ -34,8 +34,8 @@ static int dummy_get_hook(struct fxs_line *line, bool *offhook)
 	return 0;
 }
 
-static int dummy_set_profile(struct fxs_line *line,
-			     const struct fxs_profile *profile)
+static int dummy_set_ring_cadence(struct fxs_line *line,
+				  const struct fxs_ring_cadence *cadence)
 {
 	return 0;
 }
@@ -79,7 +79,7 @@ static const struct fxs_slic_ops dummy_slic_ops = {
 	.set_ring	= dummy_set_ring,
 	.set_active	= dummy_set_active,
 	.get_hook	= dummy_get_hook,
-	.set_profile	= dummy_set_profile,
+	.set_ring_cadence = dummy_set_ring_cadence,
 };
 
 static const struct fxs_pcm_ops dummy_pcm_ops = {

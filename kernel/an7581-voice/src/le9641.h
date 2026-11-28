@@ -39,10 +39,8 @@
 #define VP886_SIGREG_LEN		4
 #define VP886_SIGREG_HOOK		0x01
 
-#define RING_TICK_MS		50
+#define HOOK_TICK_MS		50
 #define HOOK_OFFHOOK_TICK_MS	250
-#define RING_ON_MS		1000
-#define RING_OFF_MS		4000
 #define HOOK_DEBOUNCE		3
 
 #define VP_PROFILE_MPI_LEN		5
@@ -69,11 +67,15 @@ int slic_audio_on(struct slic_chip *slic);
 int slic_init(struct slic_chip *slic);
 int slic_read_hook(struct slic_chip *slic, bool *offhook);
 void slic_hook_work(struct work_struct *work);
+void zarlink_ring_work(struct work_struct *work);
+void zarlink_hook_cb(void *data, bool offhook);
 int zarlink_init(struct fxs_line *line);
 void zarlink_exit(struct fxs_line *line);
 int zarlink_set_ring(struct fxs_line *line, bool on);
 int zarlink_set_active(struct fxs_line *line, bool on);
 int zarlink_get_hook(struct fxs_line *line, bool *offhook);
+int zarlink_set_ring_cadence(struct fxs_line *line,
+			     const struct fxs_ring_cadence *cadence);
 int le9641_probe(struct slic_chip *slic);
 void le9641_remove(struct slic_chip *slic);
 const struct fxs_slic_ops *le9641_ops(void);

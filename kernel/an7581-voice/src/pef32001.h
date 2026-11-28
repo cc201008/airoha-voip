@@ -94,6 +94,15 @@ int pef_cmd_write(struct slic_chip *slic, u32 hdr, const u32 *payload,
 int pef_opmode_set(struct slic_chip *slic, u8 opmode);
 int pef_read_fw_version(struct slic_chip *slic);
 int pef_bbd_load(struct slic_chip *slic);
+void pef_handle_event(struct slic_chip *slic, const u32 *msg, size_t nwords);
+void pef_hook_work(struct work_struct *work);
+void pef_hook_cb(void *data, bool offhook);
+void pef_ring_work(struct work_struct *work);
+int pef_set_ring(struct fxs_line *line, bool on);
+int pef_set_active(struct fxs_line *line, bool on);
+int pef_get_hook(struct fxs_line *line, bool *offhook);
+int pef_set_ring_cadence(struct fxs_line *line,
+			 const struct fxs_ring_cadence *cadence);
 int pef_pcm_if_cfg(struct slic_chip *slic);
 int pef_pcm_ch_cfg(struct slic_chip *slic);
 int pef_pcm_ch_disable(struct slic_chip *slic);
