@@ -94,6 +94,11 @@ int pef_cmd_write(struct slic_chip *slic, u32 hdr, const u32 *payload,
 int pef_opmode_set(struct slic_chip *slic, u8 opmode);
 int pef_read_fw_version(struct slic_chip *slic);
 int pef_bbd_load(struct slic_chip *slic);
+int pef_pcm_if_cfg(struct slic_chip *slic);
+int pef_pcm_ch_cfg(struct slic_chip *slic);
+int pef_pcm_ch_disable(struct slic_chip *slic);
+int pef_pcm_if_disable(struct slic_chip *slic);
+int pef_calibrate(struct slic_chip *slic);
 
 int pef32001_probe(struct slic_chip *slic);
 void pef32001_remove(struct slic_chip *slic);

@@ -22,10 +22,6 @@ static unsigned int ring_off_ms = 4000;
 module_param(ring_off_ms, uint, 0644);
 MODULE_PARM_DESC(ring_off_ms, "PEF32001 ring cadence off time in milliseconds");
 
-static bool calibrate = true;
-module_param(calibrate, bool, 0644);
-MODULE_PARM_DESC(calibrate, "run the DUSLIC line calibration after BBD download");
-
 void pef_handle_event(struct slic_chip *slic, const u32 *msg,
 			     size_t nwords)
 {
@@ -74,50 +70,6 @@ void pef_handle_event(struct slic_chip *slic, const u32 *msg,
  * whose length is encoded in the header low byte.  Handle every event and
  * return whether the wanted reply was found.
  */
-static int pef_pcm_if_cfg(struct slic_chip *slic)
-{
-	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
-			  DXS_PCM_IF_CTRL_ECMD, DXS_PCM_IF_CTRL_LEN);
-	u32 payload;
-
-	/* EN=1, DSEN=1, XOFF=0, DBL=0, XS=rising, RS=rising,
-	 * DRV0=full period, SHIFT=none, ROFF=0.
-	 */
-	payload = BIT(31) | BIT(30) | BIT(21);
-
-	return pef_cmd_write(slic, hdr, &payload, 1);
-}
-
-static int pef_pcm_ch_cfg(struct slic_chip *slic)
-{
-	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
-			  DXS_PCM_CH_CTRL_ECMD, DXS_PCM_CH_CTRL_LEN);
-	u32 payload;
-
-	/* RTS=XTS=4, COD=16-bit linear, WIDE=8 kHz, EN=1. */
-	payload = 4 | (4 << 8) | BIT(31);
-
-	return pef_cmd_write(slic, hdr, &payload, 1);
-}
-
-static int pef_pcm_ch_disable(struct slic_chip *slic)
-{
-	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
-			  DXS_PCM_CH_CTRL_ECMD, DXS_PCM_CH_CTRL_LEN);
-	u32 payload = 4 | (4 << 8);
-
-	return pef_cmd_write(slic, hdr, &payload, 1);
-}
-
-static int pef_pcm_if_disable(struct slic_chip *slic)
-{
-	u32 hdr = DXS_HDR(DXS_CMD_EOP, DXS_MOD_PCM, DXS_CHAN_A,
-			  DXS_PCM_IF_CTRL_ECMD, DXS_PCM_IF_CTRL_LEN);
-	u32 payload = 0;
-
-	return pef_cmd_write(slic, hdr, &payload, 1);
-}
-
 static void pef_hook_work(struct work_struct *work)
 {
 	struct slic_chip *slic = container_of(to_delayed_work(work),
@@ -189,59 +141,6 @@ static void pef_hook_cb(void *data, bool offhook)
 	};
 
 	fxs_event_push(data, &event);
-}
-
-static int pef_calibrate(struct slic_chip *slic)
-{
-	u32 msg[PEF_MBX_MAX_BYTES / 4];
-	size_t nwords;
-	int i, ret;
-
-	if (!calibrate)
-		return 0;
-
-	slic->calib_done = false;
-
-	ret = pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
-	if (ret)
-		return ret;
-
-	/* Drain the active-mode transition event before starting calibration. */
-	msleep(50);
-	for (;;) {
-		ret = pef_mbx_read(slic, msg, ARRAY_SIZE(msg), &nwords);
-		if (ret == -EAGAIN || !nwords)
-			break;
-		if (ret)
-			break;
-		pef_scan_outbox(slic, msg, nwords, 0, NULL, 0);
-	}
-	slic->calib_done = false;
-
-	ret = pef_opmode_set(slic, DXS_OPMODE_CALIBRATE);
-	if (ret)
-		return ret;
-
-	for (i = 0; i < 40; i++) {
-		for (;;) {
-			ret = pef_mbx_read(slic, msg, ARRAY_SIZE(msg), &nwords);
-			if (ret == -EAGAIN || !nwords)
-				break;
-			if (ret)
-				break;
-			pef_scan_outbox(slic, msg, nwords, 0, NULL, 0);
-		}
-		if (slic->calib_done)
-			break;
-		msleep(50);
-	}
-
-	if (slic->calib_done)
-		dev_info(slic->dev, "PEF32001 calibration complete\n");
-	else
-		dev_warn(slic->dev, "PEF32001 calibration timed out\n");
-
-	return pef_opmode_set(slic, DXS_OPMODE_ACTIVE);
 }
 
 static int pef_hw_init(struct slic_chip *slic)
