@@ -58,13 +58,11 @@ Device/fiberhome_hg5582a
 - `05_fiberhome_board_name` restores the real board name
 
 The XG-140G MD/TF profiles use the PEF32001 path; HG5582A uses the Le9641
-path.  The common voice packages are selected through the `airoha-voip` meta
-package, and each profile adds its own transport and SLIC package.
+path.  Each profile lists its transport and SLIC package explicitly.
 
 ## Required VoIP packages
 
-The device profile and seed must provide the runtime set, either directly
-or through the `airoha-voip` meta package:
+The device profile and seed must provide the runtime set:
 
 ```text
 asterisk
