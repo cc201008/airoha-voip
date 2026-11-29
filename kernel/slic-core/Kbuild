@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += slic-core.o
+slic-core-objs := slic_core.o

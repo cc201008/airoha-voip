@@ -2,9 +2,9 @@
 /*
  * MaxLinear PEF32001 platform glue.
  *
- * The chip protocol lives in pef32001_access.c, bbd.c and alm.c.  This file only matches the
- * SLIC device tree node, resolves the generic CSI transport and registers
- * the chip with slic-core.
+ * The chip protocol lives in pef32001_access.c, pef32001_bbd.c and
+ * pef32001_core.c.  This file only matches the SLIC device tree node,
+ * resolves the generic CSI transport and registers the chip with slic-core.
  */
 
 #include <linux/module.h>
@@ -13,8 +13,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
-#include "slic_chip.h"
-#include "slic_core.h"
+#include "slic.h"
 #include "pef32001.h"
 
 static int pef32001_drv_probe(struct platform_device *pdev)

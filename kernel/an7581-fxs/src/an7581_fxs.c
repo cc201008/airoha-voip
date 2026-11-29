@@ -14,7 +14,7 @@
 
 #include "fxs.h"
 #include "an7581_pcm.h"
-#include "slic_core.h"
+#include "slic.h"
 
 static int an7581_pcm_open(struct fxs_line *line, struct file *file)
 {

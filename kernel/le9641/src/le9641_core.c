@@ -13,7 +13,7 @@ int le9641_probe(struct slic_chip *slic)
 	INIT_DELAYED_WORK(&slic->ring_work, zarlink_ring_work);
 	proc_create("le9641", 0644, NULL, &slic_proc_ops);
 	schedule_delayed_work(&slic->hook_work, msecs_to_jiffies(HOOK_TICK_MS));
-	dev_info(slic->dev, "Zarlink backend ready (bus slot %d)\n",
+	dev_info(slic->dev, "Microsemi Le9641 backend ready (bus slot %d)\n",
 		 slic->bus_slot);
 	return 0;
 }

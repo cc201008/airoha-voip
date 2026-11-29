@@ -3,7 +3,7 @@
 #define _PEF32001_H
 
 #include <linux/types.h>
-#include "slic_chip.h"
+#include "slic.h"
 
 /* DXS host registers. */
 #define DXS_HOST_CFG		0x06

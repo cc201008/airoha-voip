@@ -17,7 +17,7 @@
 #include <linux/refcount.h>
 #include <linux/slab.h>
 
-#include "slic_core.h"
+#include "slic.h"
 
 struct slic_transport {
 	struct device_node *np;

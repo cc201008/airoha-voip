@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Zarlink Le9641/Le9642 platform glue.
+ * Microsemi Le9641 platform glue.
  *
- * The VP886 protocol lives in le9641_regs.c, profile.c, hook.c and ring.c.  This file only matches the
- * SLIC device tree node, resolves the generic ZSI transport and registers
- * the chip with slic-core.
+ * The VP886 protocol lives in le9641_regs.c, le9641_profile.c,
+ * le9641_hook.c and le9641_ring.c.  This file only matches the SLIC device
+ * tree node, resolves the generic ZSI transport and registers the chip with
+ * slic-core.
  */
 
 #include <linux/module.h>
@@ -13,8 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
-#include "slic_chip.h"
-#include "slic_core.h"
+#include "slic.h"
 #include "le9641.h"
 
 static int le9641_drv_probe(struct platform_device *pdev)
@@ -111,5 +111,5 @@ static struct platform_driver le9641_driver = {
 };
 module_platform_driver(le9641_driver);
 
-MODULE_DESCRIPTION("Zarlink Le9641/Le9642 SLIC driver");
+MODULE_DESCRIPTION("Microsemi Le9641 SLIC driver");
 MODULE_LICENSE("GPL");

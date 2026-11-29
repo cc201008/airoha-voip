@@ -66,7 +66,7 @@
 
 #include "oslec.h"
 #include "an7581_pcm.h"
-#include "slic_core.h"
+#include "slic.h"
 
 #define DRV_NAME	"an7581-pcm"
 

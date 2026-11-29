@@ -20,19 +20,18 @@ define Package/asterisk-chan-fxs
   SECTION:=net
   CATEGORY:=Network
   DEPENDS:=+asterisk +kmod-fxs-core
-  TITLE:=Generic FXS channel driver
+  TITLE:=Asterisk channel driver for fxs-core lines
 endef
 
 define Package/asterisk-chan-fxs/description
- Asterisk channel driver for fxs-core lines.  It uses /dev/fxsN for
- control and hook events and /dev/fxsN-pcm for 8 kHz signed linear audio.
- The line index and device paths are read from /etc/asterisk/fxs.conf.
+ Asterisk channel driver for fxs-core lines
 endef
 
 define Build/Prepare
 	rm -rf $(PKG_BUILD_DIR)
 	mkdir -p $(PKG_BUILD_DIR)
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
+	$(CP) $(realpath ../../include)/fxs.h $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile

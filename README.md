@@ -1,13 +1,14 @@
 # airoha-voip
 
-Airoha AN7581 + Le9641 VoIP stack for OpenWrt.
+Airoha AN7581 VoIP stack for OpenWrt, with MaxLinear PEF32001 and
+Microsemi Le9641 SLIC families.
 
 This repository is the source tree for the VoIP packages.  The package
 directories follow the OpenWrt feed layout, so the repository can also be used
 directly as a feed:
 
 ```sh
-echo 'src-git airoha_voip https://github.com/yveming/airoha-voip.git' >> feeds.conf
+echo 'src-git airoha_voip https://github.com/yveming/airoha-voip.git;XG-140G-TF' >> feeds.conf
 ./scripts/feeds update airoha_voip
 ./scripts/feeds install -a -p airoha_voip
 ```
@@ -16,12 +17,16 @@ echo 'src-git airoha_voip https://github.com/yveming/airoha-voip.git' >> feeds.c
 
 | Path | Package | Description |
 | --- | --- | --- |
-| `kernel/an7581-voice/` | `kmod-an7581-zsi`, `kmod-an7581-pcm`, `kmod-an7581-slic-le9641` | AN7581 PCM/ZSI and Le9641 SLIC backends |
-| `net/asterisk-chan-an7581/` | `asterisk-chan-an7581` | Asterisk FXS channel driver |
-| `luci/luci-app-voip/` | `luci-app-voip` | LuCI VoIP configuration, `voip-apply` and `phone-led` |
-
-The current code keeps the `an7581`/`Le9641` names and `/dev/an7581-*` device
-paths.  A chip-independent HAL is intentionally not part of this first split.
+| `kernel/slic-core/` | `kmod-slic-core` | SLIC transport and device core |
+| `kernel/fxs-core/` | `kmod-fxs-core`, `kmod-fxs-dummy` | FXS line core with control and PCM devices |
+| `kernel/an7581-csi/` | `kmod-an7581-csi` | AN7581 CSI transport interface |
+| `kernel/an7581-zsi/` | `kmod-an7581-zsi` | AN7581 ZSI transport interface |
+| `kernel/an7581-pcm/` | `kmod-an7581-pcm` | AN7581 PCM engine |
+| `kernel/an7581-fxs/` | `kmod-an7581-fxs` | AN7581 FXS line provider for fxs-core |
+| `kernel/pef32001/` | `kmod-pef32001` | MaxLinear PEF32001 DUSLIC-XS driver |
+| `kernel/le9641/` | `kmod-le9641` | Microsemi Le9641 SLIC driver |
+| `net/asterisk-chan-fxs/` | `asterisk-chan-fxs` | Asterisk channel driver for fxs-core lines |
+| `luci/luci-app-voip/` | `luci-app-voip`, `luci-i18n-voip-zh-cn` | LuCI VoIP configuration, `voip-apply` and `phone-led` |
 
 ## Documentation
 
@@ -43,9 +48,10 @@ References:
 - OpenWrt/ImmortalWrt with the `airoha/an7581` target
 - `telephony` and `luci` feeds for Asterisk and LuCI
 - A device tree that provides the `airoha,an7581-pcm`, `airoha,an7581-zsi`
-  and Le9641 SLIC nodes
+  or `airoha,an7581-csi` nodes and the matching SLIC node
 
 ## Thin packaging
 
-`openwrt-pon-feed` carries the thin Makefiles that fetch this repository by
-`PKG_SOURCE_URL`/`PKG_SOURCE_VERSION`.
+`openwrt-pon-feed` carries thin Makefiles that fetch this repository by
+`airoha-voip.mk`.  The flat package layout above is the same layout used by the
+thin packages.

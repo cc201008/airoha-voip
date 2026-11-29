@@ -32,7 +32,7 @@
 #include <linux/uaccess.h>
 
 #include "an7581_zsi.h"
-#include "slic_core.h"
+#include "slic.h"
 
 extern bool an7581_pcm_fxs_ready(void);
 

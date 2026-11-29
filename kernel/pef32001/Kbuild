@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += pef32001.o
+pef32001-objs := pef32001_drv.o pef32001_core.o pef32001_access.o \
+		 pef32001_bbd.o pef32001_pcm.o pef32001_calib.o \
+		 pef32001_hook.o pef32001_ring.o

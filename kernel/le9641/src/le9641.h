@@ -3,7 +3,7 @@
 #define _LE9641_H
 
 #include <linux/types.h>
-#include "slic_chip.h"
+#include "slic.h"
 
 #define VP886_R_EC_WRT			0x4a
 #define VP886_R_TXSLOT_WRT		0x40

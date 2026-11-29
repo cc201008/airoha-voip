@@ -19,7 +19,7 @@
 #include <linux/slab.h>
 
 #include "an7581_csi.h"
-#include "slic_core.h"
+#include "slic.h"
 
 #define AN7581_CSI_CFG		0x00
 #define AN7581_CSI_TXRX		0x04
