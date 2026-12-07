@@ -16,7 +16,7 @@ PKG_VERSION:=
 define KernelPackage/an7581-zsi
   SUBMENU:=Voice over IP
   TITLE:=AN7581 ZSI transport interface
-  DEPENDS:=@TARGET_airoha_an7581 +kmod-slic-core +kmod-an7581-pcm
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-slic-core +kmod-an7581-pcm
   FILES:=$(PKG_BUILD_DIR)/an7581-zsi.ko
   AUTOLOAD:=
 endef

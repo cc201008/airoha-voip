@@ -16,7 +16,7 @@ PKG_VERSION:=
 define KernelPackage/pef32001
   SUBMENU:=Voice over IP
   TITLE:=MaxLinear PEF32001 DUSLIC-XS driver
-  DEPENDS:=@TARGET_airoha_an7581 +kmod-slic-core +kmod-fxs-core
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-slic-core +kmod-fxs-core
   FILES:=$(PKG_BUILD_DIR)/pef32001.ko
   AUTOLOAD:=
 endef

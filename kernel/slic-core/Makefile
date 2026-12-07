@@ -16,7 +16,7 @@ PKG_VERSION:=
 define KernelPackage/slic-core
   SUBMENU:=Voice over IP
   TITLE:=SLIC transport and device core
-  DEPENDS:=@TARGET_airoha_an7581
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583)
   FILES:=$(PKG_BUILD_DIR)/slic-core.ko
   AUTOLOAD:=
 endef

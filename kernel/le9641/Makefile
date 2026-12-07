@@ -16,7 +16,7 @@ PKG_VERSION:=
 define KernelPackage/le9641
   SUBMENU:=Voice over IP
   TITLE:=Microsemi Le9641 SLIC driver
-  DEPENDS:=@TARGET_airoha_an7581 +kmod-slic-core +kmod-fxs-core
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-slic-core +kmod-fxs-core
   FILES:=$(PKG_BUILD_DIR)/le9641.ko
   AUTOLOAD:=
 endef

@@ -8,8 +8,10 @@
  * not duplicate the register access.
  */
 
+#include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/mfd/syscon.h>
@@ -19,6 +21,7 @@
 #include <linux/slab.h>
 
 #include "an7581_csi.h"
+#include "an758x_scu.h"
 #include "slic.h"
 
 #define AN7581_CSI_CFG		0x00
@@ -50,6 +53,8 @@ struct an7581_csi {
 	void __iomem *base;
 	struct mutex lock;
 	struct slic_transport *transport;
+	bool scu_hir_valid;
+	u32 scu_hir;
 };
 
 static unsigned int gap_us = 1000;
@@ -268,18 +273,29 @@ static int an7581_csi_probe(struct platform_device *pdev)
 						  "airoha,chip-scu");
 	if (IS_ERR(chip_scu))
 		chip_scu = NULL;
+	if (!of_property_read_u32(pdev->dev.of_node, "airoha,scu-hir",
+				  &csi->scu_hir))
+		csi->scu_hir_valid = true;
 
 	if (chip_scu) {
-		ret = regmap_update_bits(chip_scu, AN7581_CSI_CHIP_SCU_CLKSRC,
-					 AN7581_CSI_CHIP_SCU_CLKSRC_MASK,
-					 AN7581_CSI_CHIP_SCU_CLKSRC_VAL);
-		if (ret)
-			goto err_put;
-		ret = regmap_update_bits(chip_scu, AN7581_CSI_CHIP_SCU_PINMUX,
-					 AN7581_CSI_CHIP_SCU_PINMUX_MASK,
-					 AN7581_CSI_CHIP_SCU_PINMUX_VAL);
-		if (ret)
-			goto err_put;
+		if (csi->scu_hir_valid) {
+			ret = an758x_scu_enable(chip_scu, csi->scu_hir);
+			if (ret)
+				goto err_put;
+		} else {
+			ret = regmap_update_bits(chip_scu,
+						 AN7581_CSI_CHIP_SCU_CLKSRC,
+						 AN7581_CSI_CHIP_SCU_CLKSRC_MASK,
+						 AN7581_CSI_CHIP_SCU_CLKSRC_VAL);
+			if (ret)
+				goto err_put;
+			ret = regmap_update_bits(chip_scu,
+						 AN7581_CSI_CHIP_SCU_PINMUX,
+						 AN7581_CSI_CHIP_SCU_PINMUX_MASK,
+						 AN7581_CSI_CHIP_SCU_PINMUX_VAL);
+			if (ret)
+				goto err_put;
+		}
 	}
 
 	if (np_scu) {
@@ -294,13 +310,23 @@ static int an7581_csi_probe(struct platform_device *pdev)
 		goto err_put;
 
 	if (np_scu) {
-		regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
-				   AN7581_CSI_NP_SCU_RESET_CSI,
-				   AN7581_CSI_NP_SCU_RESET_CSI);
-		msleep(5);
-		regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
-				   AN7581_CSI_NP_SCU_RESET_CSI, 0);
-		msleep(5);
+		static const u32 reset_bits[] = { BIT(4), BIT(0), BIT(17) };
+		unsigned int i, count = csi->scu_hir_valid ? ARRAY_SIZE(reset_bits) : 1;
+
+		/*
+		 * Vendor SPI_Reset pulses CSI reset (bit 4), PCM reset (bit 0)
+		 * and the shared reset (bit 17) for AN758x CSI boards.
+		 */
+		for (i = 0; i < count; i++) {
+			u32 bit = reset_bits[i];
+
+			regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
+					   bit, bit);
+			msleep(5);
+			regmap_update_bits(np_scu, AN7581_CSI_NP_SCU_RESET,
+					   bit, 0);
+			msleep(5);
+		}
 	}
 
 	ret = an7581_csi_enable(csi);
@@ -337,6 +363,7 @@ static void an7581_csi_remove(struct platform_device *pdev)
 
 static const struct of_device_id an7581_csi_of_match[] = {
 	{ .compatible = "airoha,an7581-csi" },
+	{ .compatible = "airoha,an7583-csi" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, an7581_csi_of_match);

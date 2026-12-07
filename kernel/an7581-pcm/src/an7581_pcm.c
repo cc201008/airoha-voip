@@ -66,6 +66,7 @@
 
 #include "oslec.h"
 #include "an7581_pcm.h"
+#include "an758x_scu.h"
 #include "slic.h"
 
 #define DRV_NAME	"an7581-pcm"
@@ -145,6 +146,8 @@ struct an7581_pcm {
 	struct device *dev;
 	void __iomem *base;
 	struct regmap *chip_scu;
+	bool scu_hir_valid;
+	u32 scu_hir;
 	struct mutex lock;
 
 	void *desc_cpu;
@@ -675,22 +678,28 @@ static int an7581_pcm_clock_init(struct an7581_pcm *pcm)
 	int ret;
 
 	if (pcm->chip_scu) {
-		ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_CLKSRC,
-					 CHIP_SCU_PCM_CLK_BIT,
-					 CHIP_SCU_PCM_CLK_BIT);
-		if (ret)
-			return ret;
-		/* Preserve the PCM-SPI/CSI pinmux bits owned by the SLIC. */
-		ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PINMUX,
-					 CHIP_SCU_PINMUX_PCM_VAL,
-					 CHIP_SCU_PINMUX_PCM_VAL);
-		if (ret)
-			return ret;
-		ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PCM_GATE,
-					 CHIP_SCU_PCM_GATE_BIT,
-					 CHIP_SCU_PCM_GATE_BIT);
-		if (ret)
-			return ret;
+		if (pcm->scu_hir_valid) {
+			ret = an758x_scu_enable(pcm->chip_scu, pcm->scu_hir);
+			if (ret)
+				return ret;
+		} else {
+			ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_CLKSRC,
+						 CHIP_SCU_PCM_CLK_BIT,
+						 CHIP_SCU_PCM_CLK_BIT);
+			if (ret)
+				return ret;
+			/* Preserve the PCM-SPI/CSI pinmux bits owned by the SLIC. */
+			ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PINMUX,
+						 CHIP_SCU_PINMUX_PCM_VAL,
+						 CHIP_SCU_PINMUX_PCM_VAL);
+			if (ret)
+				return ret;
+			ret = regmap_update_bits(pcm->chip_scu, CHIP_SCU_PCM_GATE,
+						 CHIP_SCU_PCM_GATE_BIT,
+						 CHIP_SCU_PCM_GATE_BIT);
+			if (ret)
+				return ret;
+		}
 	}
 
 	for (i = 0; i < 16; i++) {
@@ -997,6 +1006,9 @@ static int an7581_pcm_probe(struct platform_device *pdev)
 			pdev->dev.of_node, "airoha,chip-scu");
 		if (IS_ERR(pcm->chip_scu))
 			pcm->chip_scu = NULL;
+		if (!of_property_read_u32(pdev->dev.of_node, "airoha,scu-hir",
+					  &pcm->scu_hir))
+			pcm->scu_hir_valid = true;
 	}
 
 	ret = an7581_pcm_clock_init(pcm);
@@ -1080,6 +1092,7 @@ static void an7581_pcm_remove(struct platform_device *pdev)
 
 static const struct of_device_id an7581_pcm_of_match[] = {
 	{ .compatible = "airoha,an7581-pcm" },
+	{ .compatible = "airoha,an7583-pcm" },
 	/* Older HG5582A DTs used the EN75xx-era board compatible. */
 	{ .compatible = "airoha,en7581-pcm" },
 	{ }

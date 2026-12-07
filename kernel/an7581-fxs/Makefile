@@ -16,7 +16,7 @@ PKG_VERSION:=
 define KernelPackage/an7581-fxs
   SUBMENU:=Voice over IP
   TITLE:=AN7581 FXS line provider for fxs-core
-  DEPENDS:=@TARGET_airoha_an7581 +kmod-fxs-core +kmod-an7581-pcm +kmod-slic-core
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-fxs-core +kmod-an7581-pcm +kmod-slic-core
   FILES:=$(PKG_BUILD_DIR)/an7581-fxs.ko
   AUTOLOAD:=
 endef

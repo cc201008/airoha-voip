@@ -1,6 +1,6 @@
 # airoha-voip
 
-Airoha AN7581 VoIP stack for OpenWrt, with MaxLinear PEF32001 and
+Airoha AN7581/AN7583 VoIP stack for OpenWrt, with MaxLinear PEF32001 and
 Microsemi Le9641 SLIC families.
 
 This repository is the source tree for the VoIP packages.  The package
