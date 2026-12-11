@@ -20,10 +20,15 @@ static int pef_hw_init(struct slic_chip *slic)
 
 	if (slic->pef_reset) {
 		/*
-		 * The board describes reset as GPIO_ACTIVE_LOW, so logical 1
-		 * asserts reset and logical 0 releases it.  Keep the PEF out
-		 * of reset when pef_dxs_spi_setup() starts talking to it.
+		 * Match the OEM SPI_Reset(3) LED sequence: high, low, high.
+		 * The GPIO is ACTIVE_LOW, so logical 0 is the released
+		 * (high) level and logical 1 is the asserted (low) level.
+		 * GPIOD_OUT_HIGH already drives the line low at request
+		 * time, so drive it high first to produce a real falling
+		 * edge before the reset pulse.
 		 */
+		gpiod_set_value_cansleep(slic->pef_reset, 0);
+		msleep(slic->pef_reset_ms);
 		gpiod_set_value_cansleep(slic->pef_reset, 1);
 		msleep(slic->pef_reset_ms);
 		gpiod_set_value_cansleep(slic->pef_reset, 0);
