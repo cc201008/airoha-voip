@@ -19,9 +19,14 @@ static int pef_hw_init(struct slic_chip *slic)
 	int ret;
 
 	if (slic->pef_reset) {
-		gpiod_set_value_cansleep(slic->pef_reset, 0);
-		msleep(slic->pef_reset_ms);
+		/*
+		 * The board describes reset as GPIO_ACTIVE_LOW, so logical 1
+		 * asserts reset and logical 0 releases it.  Keep the PEF out
+		 * of reset when pef_dxs_spi_setup() starts talking to it.
+		 */
 		gpiod_set_value_cansleep(slic->pef_reset, 1);
+		msleep(slic->pef_reset_ms);
+		gpiod_set_value_cansleep(slic->pef_reset, 0);
 		msleep(slic->pef_reset_ms);
 	}
 

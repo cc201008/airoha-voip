@@ -50,6 +50,9 @@ int pef_dxs_spi_setup(struct slic_chip *slic)
 		msleep(5);
 	}
 
+	dev_err(slic->dev,
+		"PEF32001 HOST_CFG read timeout (last %04x, retries %u)\n",
+		val, retries);
 	return -ETIMEDOUT;
 }
 
