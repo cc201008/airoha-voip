@@ -19,41 +19,35 @@ static int pef_reg_read16(struct slic_chip *slic, u8 reg, u16 *val)
 	return 0;
 }
 
-static int pef_reg_write16(struct slic_chip *slic, u8 reg, u16 val)
-{
-	u8 buf[2];
-
-	put_unaligned_be16(val, buf);
-	return slic_transport_write(slic->transport, reg, buf, sizeof(buf));
-}
-
 int pef_dxs_spi_setup(struct slic_chip *slic)
 {
-	const u16 cfg = 0x0006; /* SCON mode + 8-bit access */
-	unsigned int i, retries = 0;
+	/*
+	 * OEM lantiq_slic_verify_device() programs these three host
+	 * registers with 32-bit payloads before the first DXS command and
+	 * never reads HOST_CFG back.  The PEF32001 does not answer a
+	 * direct read of 0x06, so the old write/read-back loop always
+	 * ended in -ETIMEDOUT even on a healthy device.
+	 */
+	static const u8 host_cfg[4] = { 0x00, 0x06, 0x00, 0x06 };
+	static const u8 host_ien1[4] = { 0x08, 0x01, 0x08, 0x01 };
+	static const u8 host_ien2[4] = { 0x03, 0x00, 0x03, 0x00 };
 	int ret;
-	u16 val;
 
-	for (i = 0; i < 400; i++) {
-		ret = pef_reg_write16(slic, DXS_HOST_CFG, cfg);
-		if (ret)
-			return ret;
-		ret = pef_reg_read16(slic, DXS_HOST_CFG, &val);
-		if (ret)
-			return ret;
-		if (val == cfg)
-			return 0;
-		if (val != 0xffff) {
-			if (++retries >= 3)
-				return -EIO;
-		}
-		msleep(5);
-	}
+	ret = slic_transport_write(slic->transport, DXS_HOST_CFG,
+				   host_cfg, sizeof(host_cfg));
+	if (ret)
+		return ret;
+	ret = slic_transport_write(slic->transport, DXS_HOST_IEN1,
+				   host_ien1, sizeof(host_ien1));
+	if (ret)
+		return ret;
+	ret = slic_transport_write(slic->transport, DXS_HOST_IEN2,
+				   host_ien2, sizeof(host_ien2));
+	if (ret)
+		return ret;
 
-	dev_err(slic->dev,
-		"PEF32001 HOST_CFG read timeout (last %04x, retries %u)\n",
-		val, retries);
-	return -ETIMEDOUT;
+	msleep(10);
+	return 0;
 }
 
 static int pef_mbx_wait_space(struct slic_chip *slic, size_t bytes)
