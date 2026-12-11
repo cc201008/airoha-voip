@@ -30,6 +30,18 @@ static int pef_hw_init(struct slic_chip *slic)
 		msleep(slic->pef_reset_ms);
 	}
 
+	/*
+	 * PCM is running by the time the SLIC driver probes, so repeat the
+	 * CSI wrapper bring-up here.  The OEM fxs3.ko does the same after
+	 * releasing the SLIC reset; doing it only at CSI probe time leaves
+	 * the wrapper unsynchronised and DXS reads return 0xffff.
+	 */
+	ret = slic_transport_enable(slic->transport);
+	if (ret) {
+		dev_err(slic->dev, "PEF32001 CSI enable failed: %d\n", ret);
+		return ret;
+	}
+
 	ret = pef_dxs_spi_setup(slic);
 	if (ret)
 		return ret;

@@ -53,6 +53,8 @@ struct an7581_csi {
 	void __iomem *base;
 	struct mutex lock;
 	struct slic_transport *transport;
+	struct regmap *np_scu;
+	struct regmap *chip_scu;
 	bool scu_hir_valid;
 	u32 scu_hir;
 };
@@ -74,6 +76,23 @@ static int csi_wait(struct an7581_csi *csi, u32 bit)
 	return -ETIMEDOUT;
 }
 
+/*
+ * The OEM CSI_bytes_read()/CSI_bytes_write() rewrite CFG before every
+ * transaction.  This arms the wrapper state machine; doing it only once
+ * at probe time leaves the first transaction after a PCM/CSI reset with
+ * an idle MISO line (reads back 0xff).
+ */
+static void csi_wrapper_config(struct an7581_csi *csi)
+{
+	u32 val;
+
+	val = readl(csi->base + AN7581_CSI_CFG);
+	writel((val & AN7581_CSI_CFG_MASK) | AN7581_CSI_CFG_VAL,
+	       csi->base + AN7581_CSI_CFG);
+	writel(readl(csi->base + AN7581_CSI_EN) | AN7581_CSI_EN_VAL,
+	       csi->base + AN7581_CSI_EN);
+}
+
 static int csi_write_locked(struct an7581_csi *csi, u8 cmd0, u8 cmd1,
 			    const void *buf, size_t len)
 {
@@ -81,6 +100,8 @@ static int csi_write_locked(struct an7581_csi *csi, u8 cmd0, u8 cmd1,
 	size_t i;
 	u32 ctl;
 	int ret;
+
+	csi_wrapper_config(csi);
 
 	writel(cmd0, csi->base + AN7581_CSI_TXRX);
 	ret = csi_wait(csi, AN7581_CSI_CTL_TX_ACK);
@@ -118,6 +139,8 @@ static int csi_read_locked(struct an7581_csi *csi, u8 cmd0, u8 cmd1,
 	size_t i;
 	u32 ctl;
 	int ret;
+
+	csi_wrapper_config(csi);
 
 	writel(cmd0, csi->base + AN7581_CSI_TXRX);
 	ret = csi_wait(csi, AN7581_CSI_CTL_TX_ACK);
@@ -184,22 +207,82 @@ EXPORT_SYMBOL_GPL(an7581_csi_read);
 
 int an7581_csi_enable(struct an7581_csi *csi)
 {
-	u32 val;
-
 	if (!csi)
 		return -ENODEV;
 
 	mutex_lock(&csi->lock);
-	val = readl(csi->base + AN7581_CSI_CFG);
-	writel((val & AN7581_CSI_CFG_MASK) | AN7581_CSI_CFG_VAL,
-	       csi->base + AN7581_CSI_CFG);
-	writel(readl(csi->base + AN7581_CSI_EN) | AN7581_CSI_EN_VAL,
-	       csi->base + AN7581_CSI_EN);
+	csi_wrapper_config(csi);
 	mutex_unlock(&csi->lock);
 
 	return 0;
 }
 EXPORT_SYMBOL_GPL(an7581_csi_enable);
+
+/*
+ * Re-run the AN758x CSI bring-up after the SLIC reset GPIO has been
+ * pulsed.  On these boards PCM is already running when the SLIC driver
+ * probes, so the CSI wrapper must be resynchronised to the live PCM
+ * clock before the first DXS transfer.
+ */
+int an7581_csi_reset(struct an7581_csi *csi)
+{
+	int ret = 0;
+
+	if (!csi)
+		return -ENODEV;
+
+	mutex_lock(&csi->lock);
+
+	if (csi->chip_scu) {
+		if (csi->scu_hir_valid) {
+			ret = an758x_scu_enable_csi(csi->chip_scu, csi->scu_hir);
+		} else {
+			ret = regmap_update_bits(csi->chip_scu,
+						 AN7581_CSI_CHIP_SCU_CLKSRC,
+						 AN7581_CSI_CHIP_SCU_CLKSRC_MASK,
+						 AN7581_CSI_CHIP_SCU_CLKSRC_VAL);
+			if (!ret)
+				ret = regmap_update_bits(csi->chip_scu,
+							 AN7581_CSI_CHIP_SCU_PINMUX,
+							 AN7581_CSI_CHIP_SCU_PINMUX_MASK,
+							 AN7581_CSI_CHIP_SCU_PINMUX_VAL);
+		}
+	}
+	if (ret)
+		goto out;
+
+	if (csi->np_scu) {
+		ret = regmap_update_bits(csi->np_scu,
+					 AN7581_CSI_NP_SCU_IFACE_MODE, 0xf, 0x5);
+		if (ret)
+			goto out;
+
+		/*
+		 * Pulse only the CSI reset.  PCM is already running here;
+		 * bits 0 and 17 are PCM block resets and would stop the bit
+		 * clock this transport needs.
+		 */
+		ret = regmap_update_bits(csi->np_scu,
+					 AN7581_CSI_NP_SCU_RESET,
+					 AN7581_CSI_NP_SCU_RESET_CSI,
+					 AN7581_CSI_NP_SCU_RESET_CSI);
+		if (ret)
+			goto out;
+		msleep(5);
+		ret = regmap_update_bits(csi->np_scu,
+					 AN7581_CSI_NP_SCU_RESET,
+					 AN7581_CSI_NP_SCU_RESET_CSI, 0);
+		if (ret)
+			goto out;
+		msleep(5);
+	}
+
+	csi_wrapper_config(csi);
+out:
+	mutex_unlock(&csi->lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(an7581_csi_reset);
 
 struct an7581_csi *an7581_csi_get(struct device *dev, const char *name)
 {
@@ -247,7 +330,7 @@ static int an7581_csi_bus_write(void *priv, u32 addr, const void *buf,
 
 static int an7581_csi_bus_enable(void *priv)
 {
-	return an7581_csi_enable(priv);
+	return an7581_csi_reset(priv);
 }
 
 static const struct slic_transport_ops an7581_csi_transport_ops = {
@@ -277,9 +360,12 @@ static int an7581_csi_probe(struct platform_device *pdev)
 				  &csi->scu_hir))
 		csi->scu_hir_valid = true;
 
+	csi->np_scu = np_scu;
+	csi->chip_scu = chip_scu;
+
 	if (chip_scu) {
 		if (csi->scu_hir_valid) {
-			ret = an758x_scu_enable(chip_scu, csi->scu_hir);
+			ret = an758x_scu_enable_csi(chip_scu, csi->scu_hir);
 			if (ret)
 				goto err_put;
 		} else {

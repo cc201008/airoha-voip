@@ -11,6 +11,7 @@ struct an7581_csi *an7581_csi_get(struct device *dev, const char *name);
 void an7581_csi_put(struct an7581_csi *csi);
 
 int an7581_csi_enable(struct an7581_csi *csi);
+int an7581_csi_reset(struct an7581_csi *csi);
 int an7581_csi_write(struct an7581_csi *csi, u8 cmd0, u8 cmd1,
 		     const void *buf, size_t len);
 int an7581_csi_read(struct an7581_csi *csi, u8 cmd0, u8 cmd1,
