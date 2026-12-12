@@ -19,33 +19,67 @@ static int pef_reg_read16(struct slic_chip *slic, u8 reg, u16 *val)
 	return 0;
 }
 
+static int pef_reg_write16(struct slic_chip *slic, u8 reg, u16 val)
+{
+	u8 buf[2];
+
+	put_unaligned_be16(val, buf);
+	return slic_transport_write(slic->transport, reg, buf, sizeof(buf));
+}
+
+/*
+ * OEM DXS_ResetController(): send the two controller reset commands,
+ * configure the host interface with HOST_CFG=0x0084, wait for the DXS
+ * boot-info handshake and then program the default interrupt enables.
+ *
+ * HOST_CFG=0x0006 is only used by the early SPI detection path; it
+ * disables the command mailbox and makes every later DXS command time
+ * out with HOST_LEN=0xffff.
+ */
 int pef_dxs_spi_setup(struct slic_chip *slic)
 {
-	/*
-	 * OEM lantiq_slic_verify_device() programs these three host
-	 * registers with 32-bit payloads before the first DXS command and
-	 * never reads HOST_CFG back.  The PEF32001 does not answer a
-	 * direct read of 0x06, so the old write/read-back loop always
-	 * ended in -ETIMEDOUT even on a healthy device.
-	 */
-	static const u8 host_cfg[4] = { 0x00, 0x06, 0x00, 0x06 };
-	static const u8 host_ien1[4] = { 0x08, 0x01, 0x08, 0x01 };
-	static const u8 host_ien2[4] = { 0x03, 0x00, 0x03, 0x00 };
+	u32 zero = 0;
+	unsigned int i;
+	u16 val = 0;
 	int ret;
 
-	ret = slic_transport_write(slic->transport, DXS_HOST_CFG,
-				   host_cfg, sizeof(host_cfg));
+	ret = pef_cmd_write(slic, DXS_HDR(0x01, 0, 0, 0x07, 4), &zero, 1);
 	if (ret)
 		return ret;
-	ret = slic_transport_write(slic->transport, DXS_HOST_IEN1,
-				   host_ien1, sizeof(host_ien1));
-	if (ret)
-		return ret;
-	ret = slic_transport_write(slic->transport, DXS_HOST_IEN2,
-				   host_ien2, sizeof(host_ien2));
+	ret = pef_cmd_write(slic, DXS_HDR(0x01, 0, 1, 0x07, 4), &zero, 1);
 	if (ret)
 		return ret;
 
+	msleep(100);
+
+	ret = pef_reg_write16(slic, DXS_HOST_BCFG, 0);
+	if (ret)
+		return ret;
+	ret = pef_reg_write16(slic, DXS_HOST_CFG, 0x0084);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < 500; i++) {
+		ret = pef_reg_read16(slic, DXS_HOST_BINF, &val);
+		if (ret)
+			return ret;
+		if (val & 0xf0)
+			break;
+		msleep(2);
+	}
+	if (i == 500) {
+		dev_err(slic->dev, "PEF32001 BINF timeout (last %04x)\n", val);
+		return -ETIMEDOUT;
+	}
+
+	ret = pef_reg_write16(slic, DXS_HOST_IEN1, 0x0801);
+	if (ret)
+		return ret;
+	ret = pef_reg_write16(slic, DXS_HOST_IEN2, 0x0300);
+	if (ret)
+		return ret;
+
+	dev_info(slic->dev, "PEF32001 host ready (BINF=%04x)\n", val);
 	msleep(10);
 	return 0;
 }
@@ -60,7 +94,7 @@ static int pef_mbx_wait_space(struct slic_chip *slic, size_t bytes)
 		ret = pef_reg_read16(slic, DXS_HOST_LEN, &len);
 		if (ret)
 			return ret;
-		if (((len & 0xff) << 1) >= bytes)
+		if (((len & 0x7f) << 1) >= bytes)
 			return 0;
 		usleep_range(1000, 2000);
 	}
@@ -109,7 +143,7 @@ int pef_mbx_read(struct slic_chip *slic, u32 *words,
 		return ret;
 
 	for (i = 0; i < n16 / 2; i++)
-		words[i] = get_unaligned_le32(buf + i * 4);
+		words[i] = get_unaligned_be32(buf + i * 4);
 	*nwords = n16 / 2;
 	return 0;
 }
@@ -168,7 +202,7 @@ int pef_cmd_read(struct slic_chip *slic, u32 hdr,
 	size_t i, nwords;
 	int ret;
 
-	put_unaligned_le32(hdr | BIT(31), buf);
+	put_unaligned_be32(hdr | BIT(31), buf);
 	ret = pef_mbx_write_bytes(slic, buf, sizeof(buf));
 	if (ret)
 		return ret;
@@ -191,6 +225,14 @@ int pef_cmd_read(struct slic_chip *slic, u32 hdr,
 		msleep(1);
 	}
 
+	{
+		u16 len = 0;
+
+		pef_reg_read16(slic, DXS_HOST_LEN, &len);
+		dev_err(slic->dev, "PEF32001 cmd %08x timeout (LEN=%04x)\n",
+			hdr, len);
+	}
+
 	return -ETIMEDOUT;
 }
 
@@ -203,9 +245,9 @@ int pef_cmd_write(struct slic_chip *slic, u32 hdr,
 	if (4 + payload_words * 4 > sizeof(buf))
 		return -EINVAL;
 
-	put_unaligned_le32(hdr, buf);
+	put_unaligned_be32(hdr, buf);
 	for (i = 0; i < payload_words; i++)
-		put_unaligned_le32(payload[i], buf + 4 + i * 4);
+		put_unaligned_be32(payload[i], buf + 4 + i * 4);
 
 	return pef_mbx_write_bytes(slic, buf, 4 + payload_words * 4);
 }

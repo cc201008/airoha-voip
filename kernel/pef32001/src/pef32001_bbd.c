@@ -68,7 +68,7 @@ static int pef_bbd_cram(struct slic_chip *slic, u8 dest, const u8 *data,
 		block_offset = offset + pos;
 		hdr = DXS_HDR(DXS_CMD_SDD, DXS_MOD_SDD, DXS_CHAN_A,
 			      DXS_SDD_COEFF_ECMD, msg_len);
-		put_unaligned_le32(hdr, cmdbuf);
+		put_unaligned_be32(hdr, cmdbuf);
 		cmdbuf[4] = ((dest & 1) << 7) | (block_offset >> 3);
 		cmdbuf[5] = ((block_offset & 7) << 5) | nwords;
 		memcpy(cmdbuf + 6, data + 2 + pos * 2, nwords * 2);
