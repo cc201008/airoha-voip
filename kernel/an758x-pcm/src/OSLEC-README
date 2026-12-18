@@ -1,0 +1,6 @@
+OSLEC (Open Source Line Echo Canceller) components are from SpanDSP,
+GPL-2.0, written by Steve Underwood and David Rowe.
+
+The original copyright and license notices are retained in each source
+file.  These files are compiled into an758x-pcm.ko; no userspace library
+is needed.

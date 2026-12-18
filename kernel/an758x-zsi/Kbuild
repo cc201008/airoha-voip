@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += an758x-zsi.o
+an758x-zsi-objs := an758x_zsi.o

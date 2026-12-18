@@ -84,6 +84,15 @@ struct fxs_pvt {
 	int dtmf_pending_count;
 	int dtmf_gap;
 	int dtmf_end_pending;
+	/*
+	 * Backends that decode DTMF in hardware (PEF32001) report digits
+	 * as FXS_EV_DTMF.  Those are exact, so the in-band detector is
+	 * disabled for them; Le9641 has no such events and keeps using it.
+	 */
+	int hw_dtmf;
+	char dtmf_q[32];
+	unsigned int dtmf_q_head;
+	unsigned int dtmf_q_tail;
 	int echo_cancellation;
 	struct fxs_notch notch[2];
 	unsigned int notch_count;
@@ -318,6 +327,8 @@ static int fxs_start_audio(struct ast_channel *chan)
 	p->dtmf_pending_count = 0;
 	p->dtmf_gap = 1;
 	p->dtmf_end_pending = 0;
+	p->dtmf_q_head = 0;
+	p->dtmf_q_tail = 0;
 
 	memset(&p->read_frame, 0, sizeof(p->read_frame));
 	p->read_frame.frametype = AST_FRAME_VOICE;
@@ -327,13 +338,16 @@ static int fxs_start_audio(struct ast_channel *chan)
 	p->read_frame.datalen = sizeof(p->rx_buf);
 	p->read_frame.samples = FRAME_SAMPLES;
 
-	p->dsp = ast_dsp_new();
-	if (p->dsp) {
-		ast_dsp_set_features(p->dsp, DSP_FEATURE_DIGIT_DETECT);
-		ast_dsp_set_digitmode(p->dsp, DSP_DIGITMODE_DTMF |
-				  DSP_DIGITMODE_RELAXDTMF);
-	} else {
-		ast_log(LOG_WARNING, "FXS: ast_dsp_new failed; inband DTMF disabled\n");
+	if (!p->hw_dtmf) {
+		p->dsp = ast_dsp_new();
+		if (p->dsp) {
+			ast_dsp_set_features(p->dsp, DSP_FEATURE_DIGIT_DETECT);
+			ast_dsp_set_digitmode(p->dsp, DSP_DIGITMODE_DTMF |
+					  DSP_DIGITMODE_RELAXDTMF);
+		} else {
+			ast_log(LOG_WARNING,
+				"FXS: ast_dsp_new failed; inband DTMF disabled\n");
+		}
 	}
 	p->notch_count = 0;
 	if (p->dialtone_notch_hz > 0)
@@ -362,6 +376,8 @@ static void fxs_stop_audio_locked(struct fxs_pvt *p,
 	}
 	p->rx_filled = 0;
 	p->dtmf_end_pending = 0;
+	p->dtmf_q_head = 0;
+	p->dtmf_q_tail = 0;
 }
 
 static struct ast_channel *fxs_new(struct fxs_pvt *p, int state,
@@ -399,6 +415,28 @@ static struct ast_channel *fxs_new(struct fxs_pvt *p, int state,
 	ast_channel_unlock(chan);
 
 	return chan;
+}
+
+/* Digits decoded by the SLIC firmware, queued by the monitor thread. */
+static void dtmf_enqueue_locked(struct fxs_pvt *p, char digit)
+{
+	unsigned int next = (p->dtmf_q_head + 1) % (unsigned int)sizeof(p->dtmf_q);
+
+	if (next == p->dtmf_q_tail)
+		return;
+	p->dtmf_q[p->dtmf_q_head] = digit;
+	p->dtmf_q_head = next;
+}
+
+static char dtmf_dequeue_locked(struct fxs_pvt *p)
+{
+	char digit;
+
+	if (p->dtmf_q_head == p->dtmf_q_tail)
+		return 0;
+	digit = p->dtmf_q[p->dtmf_q_tail];
+	p->dtmf_q_tail = (p->dtmf_q_tail + 1) % (unsigned int)sizeof(p->dtmf_q);
+	return digit;
 }
 
 static void fxs_start_outgoing(struct fxs_pvt *p)
@@ -472,6 +510,15 @@ static void *fxs_monitor_thread(void *data)
 			continue;
 		if (read(p->ctl_fd, &ev, sizeof(ev)) != sizeof(ev))
 			continue;
+		if (ev.type == FXS_EV_DTMF) {
+			ast_mutex_lock(&p->lock);
+			if (p->hw_dtmf && p->audio_active)
+				dtmf_enqueue_locked(p, (char)ev.value);
+			/* The SLIC already decoded the digit; drop the tone notch. */
+			__atomic_store_n(&p->dialing, 0, __ATOMIC_RELAXED);
+			ast_mutex_unlock(&p->lock);
+			continue;
+		}
 		if (ev.type != FXS_EV_HOOK)
 			continue;
 
@@ -663,6 +710,20 @@ static struct ast_frame *fxs_read(struct ast_channel *chan)
 		return &p->read_frame;
 	}
 
+	if (p->hw_dtmf) {
+		char digit = dtmf_dequeue_locked(p);
+
+		if (digit) {
+			memset(&p->read_frame, 0, sizeof(p->read_frame));
+			p->read_frame.frametype = AST_FRAME_DTMF_BEGIN;
+			p->read_frame.subclass.integer = digit;
+			p->read_frame.src = "fxs";
+			p->dtmf_end_pending = digit;
+			ast_mutex_unlock(&p->lock);
+			return &p->read_frame;
+		}
+	}
+
 	while (p->rx_filled < sizeof(p->rx_buf)) {
 		n = read(p->pcm_fd, (char *)p->rx_buf + p->rx_filled,
 			 sizeof(p->rx_buf) - p->rx_filled);
@@ -684,7 +745,7 @@ static struct ast_frame *fxs_read(struct ast_channel *chan)
 	if (__atomic_load_n(&p->dialing, __ATOMIC_RELAXED) && p->notch_count)
 		apply_notch(p, p->rx_buf, FRAME_SAMPLES);
 
-	if (__atomic_load_n(&p->collecting, __ATOMIC_RELAXED)) {
+	if (!p->hw_dtmf && __atomic_load_n(&p->collecting, __ATOMIC_RELAXED)) {
 		char digit = dtmf_detect_custom(p->rx_buf);
 
 		if (digit) {
@@ -736,7 +797,8 @@ static struct ast_frame *fxs_read(struct ast_channel *chan)
 	p->read_frame.datalen = sizeof(p->rx_buf);
 	p->read_frame.samples = FRAME_SAMPLES;
 
-	if (!__atomic_load_n(&p->collecting, __ATOMIC_RELAXED) && p->dsp) {
+	if (!p->hw_dtmf &&
+	    !__atomic_load_n(&p->collecting, __ATOMIC_RELAXED) && p->dsp) {
 		struct ast_frame *dspf = ast_dsp_process(chan, p->dsp, &p->read_frame);
 
 		if (dspf == &ast_null_frame) {
@@ -935,6 +997,15 @@ static int load_module(void)
 			strerror(errno));
 		goto fail;
 	}
+	{
+		struct fxs_caps caps;
+
+		memset(&caps, 0, sizeof(caps));
+		if (!ioctl(pvt->ctl_fd, FXS_IOC_GET_CAPS, &caps))
+			pvt->hw_dtmf = !!(caps.caps & FXS_CAP_DTMF_RX);
+	}
+	ast_log(LOG_NOTICE, "FXS: %s hardware DTMF %s\n", pvt->name,
+		pvt->hw_dtmf ? "enabled" : "disabled");
 	apply_echo_cancellation(pvt, pvt->echo_cancellation);
 
 	fxs_tech.capabilities = ast_format_cap_alloc(AST_FORMAT_CAP_FLAG_DEFAULT);

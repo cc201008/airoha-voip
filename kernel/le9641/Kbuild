@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += le9641.o
+le9641-objs := le9641_drv.o le9641_regs.o le9641_profile.o \
+	       le9641_hook.o le9641_ring.o le9641_proc.o le9641_core.o

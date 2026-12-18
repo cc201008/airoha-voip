@@ -106,7 +106,7 @@ function sipNote(d) {
 		return _('No SIP account configured; fill it in Configuration.');
 	if (d.sip_endpoint !== '1')
 		return _('PJSIP endpoint is not loaded; check the Asterisk log.');
-	if (d.sip_register === '1' && d.sip_registration !== 'Registered')
+	if (d.sip_registration !== 'Registered')
 		return _('Registration is not active; check the server and credentials.');
 	return null;
 }
@@ -220,7 +220,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Show the runtime state of the voice service network, SIP registration and FXS line.')),
-			section(_('Voice service network'), networkRows),
+			section(_('Voice network'), networkRows),
 			section(_('Voice service'), serviceRows),
 			section(_('SIP / PJSIP'), sipRows),
 			section(_('FXS line'), fxsRows),

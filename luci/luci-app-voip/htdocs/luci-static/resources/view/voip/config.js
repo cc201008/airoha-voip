@@ -129,47 +129,40 @@ function validateVoiceVlan(sectionId, value) {
 
 /*
  * LuCI renders the SIP section container even when its options are gated on
- * the protocol. Keep the always-present note in the card and hide the whole
- * card when the selected protocol is not SIP/IMS SIP.
+ * the protocol.  In the top-level tabbed map, hide both the SIP pane and its
+ * tab menu entry when the selected protocol is not SIP/IMS SIP.
  */
-function sectionCard(node, name) {
-	/*
-	 * A NamedSection whose name equals its UCI type (the sip
-	 * sections below) makes LuCI stamp the same id, cbi-voip-<name>, on both
-	 * the outer .cbi-section card and the inner .cbi-section-node. Pin the
-	 * selector to the card so the heading collapses with the body; fall back
-	 * to the bare id if a future LuCI no longer carries the class.
-	 */
-	var card = node.querySelector('#cbi-voip-' + name + '.cbi-section')
-		|| node.querySelector('#cbi-voip-' + name);
-
-	return card || null;
-}
-
 function toggleProtocolSections(node, protocolOption) {
-	var sip = sectionCard(node, 'sip');
-	var frame = node.querySelector('#cbi-voip-config-protocol');
+	var pane = node.querySelector('[data-tab="sip"][data-tab-title]');
+	var tab = node.querySelector('.cbi-tabmenu li[data-tab="sip"]');
 
 	function update() {
 		var protocol = protocolOption ? protocolOption.formvalue('config') : null;
+		var show = protocol === 'sip' || protocol === 'ims_sip';
 
-		if (sip && sip.classList)
-			sip.classList[(protocol === 'sip' || protocol === 'ims_sip') ? 'remove' : 'add']('hidden');
+		if (pane)
+			pane.classList[show ? 'remove' : 'add']('hidden');
+
+		if (tab)
+			tab.style.display = show ? '' : 'none';
+
+		if (!show && pane && pane.getAttribute('data-tab-active') === 'true' &&
+		    tab && tab.parentNode) {
+			var first = tab.parentNode.querySelector('li[data-tab]:not([style*="display: none"]) a');
+
+			if (first)
+				first.click();
+		}
 	}
 
 	if (protocolOption)
 		protocolOption.onchange = update;
 
-	if (frame) {
-		frame.addEventListener('change', update);
-		frame.addEventListener('input', update);
-	}
-
 	update();
 }
 
 function serverOption(s, tab, name, title, descr) {
-	var o = s.taboption(tab, form.Value, name, title, descr);
+	var o = s.option(form.Value, name, title, descr);
 
 	o.datatype = 'or(hostname,ipaddr)';
 	o.rmempty = true;
@@ -178,7 +171,7 @@ function serverOption(s, tab, name, title, descr) {
 }
 
 function portOption(s, tab, name, title) {
-	var o = s.taboption(tab, form.Value, name, title);
+	var o = s.option(form.Value, name, title);
 
 	o.datatype = 'range(1,65534)';
 	o.placeholder = '5060';
@@ -188,7 +181,7 @@ function portOption(s, tab, name, title) {
 }
 
 function transportOption(s, tab, name, title) {
-	var o = s.taboption(tab, form.ListValue, name, title);
+	var o = s.option(form.ListValue, name, title);
 
 	o.default = 'udp';
 	o.value('udp', 'UDP');
@@ -227,6 +220,7 @@ return view.extend({
 		ensureStylesheet();
 
 		m = new form.Map('voip', null, _('Configure the voice service network, SIP account, digit map and codecs.'));
+		m.tabbed = true;
 		m.readonly = !L.hasViewPermission();
 
 		/* ---------------------------------------------------------------- *
@@ -238,7 +232,7 @@ return view.extend({
 	 * section is unsigned and lives before the profile so the topology is read
 	 * before the signalling that rides on it.
 	 */
-		s = m.section(form.NamedSection, 'network', 'network', _('Voice service network'),
+		s = m.section(form.NamedSection, 'network', 'network', _('Voice network'),
 			_('The voice VLAN is terminated locally (route mode).'));
 		s.anonymous = true;
 		s.addremove = false;
@@ -355,7 +349,8 @@ return view.extend({
 		s.anonymous = true;
 		s.addremove = false;
 
-		o = s.option(form.Flag, 'enabled', _('Enable'));
+		o = s.option(form.Flag, 'enabled', _('Enable'),
+			_('Start or stop the Asterisk voice service with this switch.'));
 		o.default = '1';
 		o.rmempty = false;
 
@@ -376,6 +371,14 @@ return view.extend({
 		o.default = 'line1';
 		o.rmempty = false;
 		o.description = _('Changing this requires an Asterisk restart.');
+
+		o = s.option(form.ListValue, 'country', _('Country/region'),
+			_('Selects the ring cadence used on the FXS port.'));
+		o.default = 'cn';
+		o.value('cn', _('China (1 s on / 4 s off)'));
+		o.value('us', _('United States (2 s on / 4 s off)'));
+		o.value('uk', _('United Kingdom (0.4 s on / 0.2 s off / 0.4 s on / 2 s off)'));
+		o.rmempty = false;
 
 		o = s.option(form.Value, 'dial_timeout', _('Dial timeout (s)'));
 		o.datatype = 'uinteger';
@@ -508,37 +511,6 @@ return view.extend({
 			_('Session Initiation Protocol settings used with the softswitch and IMS SIP voice protocols.'));
 		s.anonymous = true;
 		s.addremove = false;
-		s.tab('auth', _('Authentication'));
-		s.tab('server', _('Servers'));
-		s.tab('standby', _('Standby servers'));
-		s.tab('advanced', _('Advanced settings'));
-		s.tab('heartbeat', _('Heartbeat'));
-
-	/*
-	 * Every SIP option is gated on the SIP protocols.  The always-present note
-	 * keeps the tabbed card non-empty when the protocol is changed.
-	 */
-	s.taboption('server', form.DummyValue, '_protocol', _('SIP voice protocol'),
-		_('Softswitch and IMS SIP signalling parameters.'));
-
-		o = forSip(s.taboption('auth', form.Value, 'auth_username',
-			_('Authentication user name'),
-			_('User name the FXS port authenticates with.')));
-		o.rmempty = true;
-
-		o = forSip(s.taboption('auth', form.Value, 'auth_password',
-			_('Authentication password')));
-		o.password = true;
-		o.rmempty = true;
-
-		o = forSip(s.taboption('auth', form.Value, 'phone_number',
-			_('Phone number'),
-			_('Number presented to the called party.')));
-		o.rmempty = true;
-
-		o = forSip(s.taboption('server', form.Flag, 'register', _('Register with the SIP server')));
-		o.default = '1';
-		o.rmempty = false;
 
 		serverOption(s, 'server', 'proxy_server', _('Proxy server'),
 			_('Address of the SIP proxy, an IP address or a domain name.'));
@@ -568,63 +540,79 @@ return view.extend({
 			_('Address of the outbound proxy used when the primary one cannot be reached.'));
 		portOption(s, 'standby', 'standby_outbound_port', _('Standby outbound proxy port'));
 
-		o = forSip(s.taboption('advanced', form.Value, 'signalling_dscp', _('Signalling DSCP'),
+		o = forSip(s.option(form.Value, 'signalling_dscp', _('Signalling DSCP'),
 			_('DSCP mark of the SIP signalling packets.')));
 		o.datatype = 'range(0,63)';
 		o.placeholder = '0';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('advanced', form.Value, 'media_dscp', _('Media DSCP'),
+		o = forSip(s.option(form.Value, 'media_dscp', _('Media DSCP'),
 			_('DSCP mark of the voice packets.')));
 		o.datatype = 'range(0,63)';
 		o.placeholder = '0';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('advanced', form.Value, 'register_period', _('Registration period (s)'),
+		o = forSip(s.option(form.Value, 'register_period', _('Registration period (s)'),
 			_('How often the gateway registers again.')));
 		o.datatype = 'uinteger';
 		o.placeholder = '3600';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('advanced', form.Value, 'register_retry_period', _('Registration retry period (s)'),
+		o = forSip(s.option(form.Value, 'register_retry_period', _('Registration retry period (s)'),
 			_('How soon a failed registration is retried.')));
 		o.datatype = 'uinteger';
 		o.placeholder = '60';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('advanced', form.Value, 'session_update_period', _('Session update period (min)'),
+		o = forSip(s.option(form.Value, 'session_update_period', _('Session update period (min)'),
 			_('How often an established call refreshes its session.')));
 		o.datatype = 'uinteger';
 		o.placeholder = '30';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('advanced', form.Value, 'min_session_update_period', _('Minimum session update period (min)'),
+		o = forSip(s.option(form.Value, 'min_session_update_period', _('Minimum session update period (min)'),
 			_('Shortest session refresh interval accepted from the server.')));
 		o.datatype = 'uinteger';
 		o.placeholder = '1';
 		o.rmempty = false;
 
-		o = forSip(s.taboption('heartbeat', form.Flag, 'heartbeat_enabled', _('Enable heartbeat'),
+		o = forSip(s.option(form.Flag, 'heartbeat_enabled', _('Enable heartbeat'),
 			_('Detect whether the server is still reachable while no call is up.')));
 		o.default = '0';
 		o.rmempty = false;
 
-	o = forSip(s.taboption('heartbeat', form.Value, 'heartbeat_period', _('Heartbeat period (s)')), { heartbeat_enabled: '1' });
+	o = forSip(s.option(form.Value, 'heartbeat_period', _('Heartbeat period (s)')), { heartbeat_enabled: '1' });
 	o.datatype = 'uinteger';
 	o.placeholder = '60';
 	o.rmempty = false;
 
-	o = forSip(s.taboption('heartbeat', form.Value, 'heartbeat_timeout_count', _('Heartbeat timeout count'),
+	o = forSip(s.option(form.Value, 'heartbeat_timeout_count', _('Heartbeat timeout count'),
 		_('Heartbeat timeouts before the registration is refreshed.')), { heartbeat_enabled: '1' });
 	o.datatype = 'uinteger';
 	o.placeholder = '3';
 	o.rmempty = false;
 
-	o = forSip(s.taboption('heartbeat', form.ListValue, 'heartbeat_mode', _('Heartbeat mode')), { heartbeat_enabled: '1' });
+	o = forSip(s.option(form.ListValue, 'heartbeat_mode', _('Heartbeat mode')), { heartbeat_enabled: '1' });
 	o.default = 'active';
 	o.value('active', _('Active'));
 	o.value('passive', _('Passive'));
 	o.rmempty = false;
+
+		/* Authentication is kept at the end of the flat SIP page. */
+		o = forSip(s.option(form.Value, 'auth_username',
+			_('Authentication user name'),
+			_('User name the FXS port authenticates with.')));
+		o.rmempty = true;
+
+		o = forSip(s.option(form.Value, 'auth_password',
+			_('Authentication password')));
+		o.password = true;
+		o.rmempty = true;
+
+		o = forSip(s.option(form.Value, 'phone_number',
+			_('Phone number'),
+			_('Number presented to the called party.')));
+		o.rmempty = true;
 
 		/* ---------------------------------------------------------------- *
 		 * Digit map                                                        *

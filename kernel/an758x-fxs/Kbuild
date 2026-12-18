@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += an758x-fxs.o
+an758x-fxs-objs := an758x_fxs.o

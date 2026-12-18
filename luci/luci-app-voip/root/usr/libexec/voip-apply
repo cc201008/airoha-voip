@@ -388,7 +388,7 @@ write_pjsip() {
     local session_update min_session_update fax_mode
     local dtmf_raw dtmf_name codecs bind_ip transport_list t
     local proxy_eff reg_eff out_eff reg_uri proxy_uri
-    local register_flag provider=0
+    local provider=0
 
     enabled=$(get config.enabled)
     protocol=$(get config.protocol)
@@ -423,7 +423,6 @@ write_pjsip() {
     [ -n "$proxy_host" ] || proxy_host="$reg_host"
     [ -n "$out_host" ] || out_host="$proxy_host"
     home_domain=$(sip_home_domain)
-    register_flag=$(get sip.register); [ -n "$register_flag" ] || register_flag=1
 
     proxy_eff=$(effective_transport "$proxy_transport")
     reg_eff=$(effective_transport "$reg_transport")
@@ -529,22 +528,20 @@ write_pjsip() {
             [ "$protocol" = "ims_sip" ] && echo "user_eq_phone=yes"
             echo
 
-            if [ "$register_flag" = "1" ]; then
-                echo "[provider-reg]"
-                echo "type=registration"
-                echo "transport=transport-$reg_eff"
-                echo "server_uri=$reg_uri"
-                echo "client_uri=sip:$sip_user@$home_domain"
-                echo "contact_user=$sip_user"
-                [ -n "$proxy_uri" ] && echo "outbound_proxy=$proxy_uri"
-                echo "max_random_initial_delay=0"
-                [ -n "$auth_user" ] && [ -n "$auth_pass" ] && echo "outbound_auth=provider-auth"
-                echo "expiration=$register_period"
-                echo "retry_interval=$register_retry"
-                echo "forbidden_retry_interval=$register_retry"
-                echo "max_retries=10"
-                echo
-            fi
+            echo "[provider-reg]"
+            echo "type=registration"
+            echo "transport=transport-$reg_eff"
+            echo "server_uri=$reg_uri"
+            echo "client_uri=sip:$sip_user@$home_domain"
+            echo "contact_user=$sip_user"
+            [ -n "$proxy_uri" ] && echo "outbound_proxy=$proxy_uri"
+            echo "max_random_initial_delay=0"
+            [ -n "$auth_user" ] && [ -n "$auth_pass" ] && echo "outbound_auth=provider-auth"
+            echo "expiration=$register_period"
+            echo "retry_interval=$register_retry"
+            echo "forbidden_retry_interval=$register_retry"
+            echo "max_retries=10"
+            echo
 
             echo "[provider-identify]"
             echo "type=identify"
@@ -733,7 +730,11 @@ write_fxs() {
 fix_fxs_permissions() {
     local dev found i=0
 
-    while [ $i -lt 10 ]; do
+    # fxs-core registers its misc devices after the SLIC probe; on MF the
+    # PEF firmware download can take longer than the previous 10 s window.
+    # Asterisk starts later (START=99), so wait for the device instead of
+    # leaving it root:root 0600 and breaking chan_fxs.
+    while [ $i -lt 60 ]; do
         found=0
         for dev in /dev/fxs[0-9]*; do
             [ -e "$dev" ] || continue
@@ -753,19 +754,83 @@ fix_fxs_permissions() {
 
 ensure_tone_zone() {
     local f="$AST/indications.conf"
+    local country
 
     [ -f "$f" ] || return 0
-    grep -q '^country=cn' "$f" && return 0
-    sed -i 's/^country=us/country=cn/' "$f"
-    if grep -q '^country=cn' "$f"; then
+    country=$(get config.country)
+    [ -n "$country" ] || country=cn
+    grep -q "^country=$country" "$f" && return 0
+    sed -i "s/^country=.*/country=$country/" "$f"
+    if grep -q "^country=$country" "$f"; then
         TONE_ZONE_CHANGED=1
-        log "indications: country=cn"
+        log "indications: country=$country"
     fi
+}
+
+ring_cadence_for_country() {
+    case "$1" in
+    us) echo "2000,4000" ;;
+    uk) echo "400,200,400,2000" ;;
+    cn|*) echo "1000,4000" ;;
+    esac
+}
+
+apply_ring_cadence() {
+    local country cadence f
+
+    country=$(get config.country)
+    [ -n "$country" ] || country=cn
+    cadence=$(ring_cadence_for_country "$country")
+
+    for f in /sys/class/fxs/fxs[0-9]*; do
+        [ -w "$f/ring_cadence" ] || continue
+        if echo "$cadence" > "$f/ring_cadence" 2>/dev/null; then
+            log "ring cadence: $country $cadence"
+        fi
+    done
+}
+
+sync_asterisk_config() {
+    local enabled iface
+
+    # The Asterisk package ships general.enabled=0 and nothing else turns
+    # the service on.  Map the voice service switch onto it, and point the
+    # procd interface trigger at the VoIP interface instead of "wan".
+    [ -f /etc/config/asterisk ] || return 0
+
+    enabled=$(get config.enabled)
+    [ -n "$enabled" ] || enabled=0
+    iface=$(get network.interface)
+    [ -n "$iface" ] || iface=voip
+
+    if [ "$(uci -q get asterisk.general.enabled)" != "$enabled" ] || \
+       [ "$(uci -q get asterisk.general.interface)" != "$iface" ]; then
+        uci -q set asterisk.general.enabled="$enabled"
+        uci -q set asterisk.general.interface="$iface"
+        uci -q commit asterisk
+    fi
+
+    if [ "$enabled" = 1 ]; then
+        /etc/init.d/asterisk enable
+    else
+        /etc/init.d/asterisk stop >/dev/null 2>&1 || true
+        /etc/init.d/asterisk disable
+    fi
+}
+
+ensure_asterisk_running() {
+    [ "$(get config.enabled)" = 1 ] || return 0
+    pidof asterisk >/dev/null 2>&1 && return 0
+    log "starting Asterisk for the voice service"
+    /etc/init.d/asterisk start >/dev/null 2>&1 || true
+    sleep 1
 }
 
 reload_asterisk() {
     local mod
 
+    # Reload only; ensure_asterisk_running owns startup so a plain
+    # reconfiguration never revives a service the user turned off.
     pidof asterisk >/dev/null 2>&1 || return 0
 
     if [ "${PJSIP_BIND_CHANGED:-0}" = 1 ] || [ "${TONE_ZONE_CHANGED:-0}" = 1 ]; then
@@ -790,7 +855,7 @@ reload_network() {
 status() {
     local service_enabled protocol test_mode asterisk_running active_calls
     local net_enabled net_mode net_vlan net_mtu net_priority net_dev net_iface net_state net_ip net_ip_addr net_gw net_mac net_rule
-    local sip_configured sip_register sip_registrar sip_proxy sip_user sip_transport
+    local sip_configured sip_registrar sip_proxy sip_user sip_transport
     local sip_registration sip_registration_detail sip_endpoint
     local fxs_line fxs_hook fxs_state pcm_present fxs_device pcm_channel terminal_id line regline trans_line carrier
 
@@ -849,7 +914,6 @@ status() {
     [ -n "$sip_registrar" ] || sip_registrar=$(get sip.proxy_server)
     sip_proxy=$(get sip.outbound_server)
     [ -n "$sip_proxy" ] || sip_proxy=$(get sip.proxy_server)
-    sip_register=$(get sip.register); [ -n "$sip_register" ] || sip_register=1
     sip_user=$(sip_identity_user)
     sip_configured=0
     [ -n "$sip_registrar" ] && [ -n "$sip_user" ] && sip_configured=1
@@ -868,8 +932,6 @@ status() {
 
     if [ "$sip_configured" = 0 ]; then
         sip_registration=not-configured
-    elif [ "$sip_register" = 0 ]; then
-        sip_registration=disabled
     elif [ "$asterisk_running" = 0 ]; then
         sip_registration=asterisk-down
     elif [ "$sip_endpoint" = 0 ]; then
@@ -920,7 +982,6 @@ status() {
     echo "network_rule=$net_rule"
     echo "network_table=$net_table"
     echo "sip_configured=$sip_configured"
-    echo "sip_register=$sip_register"
     echo "sip_registrar=$sip_registrar"
     echo "sip_proxy=$sip_proxy"
     echo "sip_transport=$sip_transport"
@@ -963,6 +1024,8 @@ case "${1:-apply}" in
         write_dialplan
         write_fxs
         fix_fxs_permissions
+        apply_ring_cadence
+        sync_asterisk_config
         ;;
     apply|reload)
         acquire_lock
@@ -974,11 +1037,14 @@ case "${1:-apply}" in
         write_dialplan
         write_fxs
         fix_fxs_permissions
+        apply_ring_cadence
         reload_network
         apply_link_qos
         if [ "$(get network.enabled)" = 1 ] && wait_voip_ip >/dev/null 2>&1; then
             write_pjsip
         fi
+        sync_asterisk_config
+        ensure_asterisk_running
         reload_asterisk
         ;;
     hotplug)
@@ -989,7 +1055,9 @@ case "${1:-apply}" in
             wait_voip_ip >/dev/null 2>&1 || true
             apply_link_qos
         fi
+        apply_ring_cadence
         write_pjsip
+        ensure_asterisk_running
         reload_asterisk
         log "hotplug: voip ip=$(get_bind_ip)"
         ;;
@@ -999,7 +1067,10 @@ case "${1:-apply}" in
         ensure_tone_zone
         write_pjsip
         fix_fxs_permissions
+        apply_ring_cadence
         apply_link_qos
+        sync_asterisk_config
+        ensure_asterisk_running
         /etc/init.d/asterisk restart >/dev/null 2>&1 || true
         sleep 1
         status
