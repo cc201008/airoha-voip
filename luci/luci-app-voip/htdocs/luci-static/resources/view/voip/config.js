@@ -7,33 +7,8 @@
 'require ui';
 'require view';
 
-var STYLESHEET = 'view/voip/voip.css';
-
 /* Fully qualified name of the protocol list: <config>.<section>.<option>. */
 var PROTOCOL_OPTION = 'voip.config.protocol';
-
-/*
- * The board carries a single FXS port, so there is no port to pick and no
- * line card.  The PON views follow luci-theme-argon: cards, form rows and
- * buttons come from the theme; only the small helper stylesheet is ours.
- */
-function ensureStylesheet() {
-	var href;
-
-	if (document.querySelector('link[data-pon-stylesheet]'))
-		return;
-
-	href = (typeof L.resource == 'function') ? L.resource(STYLESHEET) : null;
-
-	if (!href)
-		href = ((L.env && L.env.base_url) || '/luci-static/resources') + '/' + STYLESHEET;
-
-	document.head.appendChild(E('link', {
-		'rel': 'stylesheet',
-		'href': href,
-		'data-pon-stylesheet': ''
-	}));
-}
 
 function validateFlashHookRange(sectionId, value) {
 	var minimum = parseInt(this.section.formvalue(sectionId, 'flashhook_min'), 10);
@@ -100,12 +75,14 @@ function validateVoiceVlan(sectionId, value) {
 	devs = uci.sections('network', 'device') || [];
 	for (i = 0; i < devs.length; i++) {
 		/*
-		 * The page itself creates network.luci_voip_vlan (name=voip)
-		 * and voip-apply deletes/recreates it on every apply.  Do not
-		 * report that managed device as a foreign VLAN, and allow the
-		 * legacy voip/pon0.<vid> device while it is being migrated.
+		 * The page itself creates network.voip_vlan (name=voip)
+		 * and voip-apply deletes/recreates it on every apply.  Older
+		 * versions used luci_voip_vlan, so match the section name
+		 * suffix regardless of its prefix.  Do not report that
+		 * managed device as a foreign VLAN, and allow the legacy
+		 * voip/pon0.<vid> device while it is being migrated.
 		 */
-		if (devs[i]['.name'] === 'luci_voip_vlan')
+		if (/voip_vlan$/.test(devs[i]['.name'] || ''))
 			continue;
 		if (devs[i].name === managed)
 			continue;
@@ -216,8 +193,6 @@ return view.extend({
 
 	render: function() {
 		var m, s, o, protocolOption;
-
-		ensureStylesheet();
 
 		m = new form.Map('voip', null, _('Configure the voice service network, SIP account, digit map and codecs.'));
 		m.tabbed = true;

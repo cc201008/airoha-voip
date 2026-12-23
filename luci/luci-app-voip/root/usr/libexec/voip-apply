@@ -68,16 +68,24 @@ voip_dev() {
 }
 
 ensure_schema() {
-    if uci -q get voip.config.protocol >/dev/null 2>&1; then
-        return 0
-    fi
+    [ -f /etc/config/voip ] && return 0
 
-    # No field migration: the page and the backend only speak the voip
-    # schema.
     [ -f "$DEFAULT" ] || fail "missing $DEFAULT"
     cp -f "$DEFAULT" /etc/config/voip
     uci commit voip
-    log "initialized /etc/config/voip from the new default"
+    log "restored /etc/config/voip from $DEFAULT"
+}
+
+is_voip_vlan_dev() {
+    case "$1" in
+    *voip_vlan) return 0 ;;
+    esac
+    return 1
+}
+
+is_managed_iface() {
+    [ "$(uci -q get "network.$1.voip")" = "1" ] || \
+    [ "$(uci -q get "network.$1.luci_voip")" = "1" ]
 }
 
 get_voip_ip() {
@@ -166,9 +174,11 @@ apply_network() {
     dns=$(get network.dns)
 
     if [ "$enabled" != "1" ]; then
-        uci -q delete network.luci_voip_vlan
+        for sec in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=device$/\1/p'); do
+            is_voip_vlan_dev "$sec" && uci -q delete "network.$sec"
+        done
         for sec in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=interface$/\1/p'); do
-            [ "$(uci -q get "network.$sec.luci_voip")" = "1" ] && uci -q delete "network.$sec"
+            is_managed_iface "$sec" && uci -q delete "network.$sec"
         done
         uci commit network
         return 0
@@ -198,7 +208,7 @@ apply_network() {
     # Asterisk, and leaving it in place would put two 8021q devices on one
     # VLAN.  Preserve its MAC because the operator lease may be tied to it.
     if uci -q get network.voip >/dev/null 2>&1 &&
-       [ "$(uci -q get network.voip.luci_voip)" != "1" ]; then
+       ! is_managed_iface voip; then
         legacy_dev=$(uci -q get network.voip.device)
         if [ -n "$legacy_dev" ] && [ "$legacy_dev" = "$uplink.$vid" ]; then
             if [ -z "$mac" ]; then
@@ -225,12 +235,12 @@ apply_network() {
     # Drop our own old interface section when the user renames the interface.
     for sec in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=interface$/\1/p'); do
         [ "$sec" = "$iface" ] && continue
-        [ "$(uci -q get "network.$sec.luci_voip")" = "1" ] && uci -q delete "network.$sec"
+        is_managed_iface "$sec" && uci -q delete "network.$sec"
     done
 
     # VLAN conflict check against the other 8021q devices on the same uplink.
     for sec in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=device$/\1/p'); do
-        [ "$sec" = "luci_voip_vlan" ] && continue
+        is_voip_vlan_dev "$sec" && continue
         dev_name=$(uci -q get "network.$sec.name")
         [ -n "$dev_name" ] && [ "$dev_name" = "$name" ] && continue
         [ "$dev_name" = "$uplink.$vid" ] && continue
@@ -248,13 +258,16 @@ apply_network() {
     [ -n "$service" ] && [ "$vid" = "$service" ] && fail "VLAN $vid is the IPTV service VLAN"
     [ -n "$mcast" ] && [ "$vid" = "$mcast" ] && fail "VLAN $vid is the IPTV multicast VLAN"
 
-    uci -q delete network.luci_voip_vlan
-    uci set network.luci_voip_vlan=device
-    uci set network.luci_voip_vlan.type=8021q
-    uci set network.luci_voip_vlan.ifname="$uplink"
-    uci set network.luci_voip_vlan.vid="$vid"
-    uci set network.luci_voip_vlan.name="$name"
-    [ -n "$mac" ] && uci set network.luci_voip_vlan.macaddr="$mac"
+    for sec in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=device$/\1/p'); do
+        is_voip_vlan_dev "$sec" && uci -q delete "network.$sec"
+    done
+
+    uci set network.voip_vlan=device
+    uci set network.voip_vlan.type=8021q
+    uci set network.voip_vlan.ifname="$uplink"
+    uci set network.voip_vlan.vid="$vid"
+    uci set network.voip_vlan.name="$name"
+    [ -n "$mac" ] && uci set network.voip_vlan.macaddr="$mac"
 
     uci -q delete "network.$iface"
     uci set "network.$iface=interface"
@@ -266,7 +279,7 @@ apply_network() {
     uci set "network.$iface.metric=2100"
     uci set "network.$iface.mtu=$mtu"
     uci set "network.$iface.ip4table=$table"
-    uci set "network.$iface.luci_voip=1"
+    uci set "network.$iface.voip=1"
 
     if [ "$proto" = "static" ]; then
         uci set "network.$iface.ipaddr=$ipaddr"
@@ -284,6 +297,15 @@ apply_network() {
     log "voip network: $uplink.$vid -> $name / $iface ($proto, table $table)"
 }
 
+delete_voip_firewall() {
+    local sec
+
+    for sec in voip_zone voip_sip voip_rtp \
+               luci_voip_zone luci_voip_sip luci_voip_rtp; do
+        uci -q delete "firewall.$sec"
+    done
+}
+
 apply_firewall() {
     local enabled iface
 
@@ -291,34 +313,32 @@ apply_firewall() {
     iface=$(get network.interface)
     [ -n "$iface" ] || iface=voip
 
-    uci -q delete firewall.luci_voip_zone
-    uci -q delete firewall.luci_voip_sip
-    uci -q delete firewall.luci_voip_rtp
+    delete_voip_firewall
 
     if [ "$enabled" = "1" ]; then
-        uci set firewall.luci_voip_zone=zone
-        uci set firewall.luci_voip_zone.name="$iface"
-        uci set firewall.luci_voip_zone.input=DROP
-        uci set firewall.luci_voip_zone.output=ACCEPT
-        uci set firewall.luci_voip_zone.forward=DROP
-        uci add_list firewall.luci_voip_zone.network="$iface"
+        uci set firewall.voip_zone=zone
+        uci set firewall.voip_zone.name="$iface"
+        uci set firewall.voip_zone.input=DROP
+        uci set firewall.voip_zone.output=ACCEPT
+        uci set firewall.voip_zone.forward=DROP
+        uci add_list firewall.voip_zone.network="$iface"
 
-        uci set firewall.luci_voip_sip=rule
-        uci set firewall.luci_voip_sip.name=Allow-VoIP-SIP
-        uci set firewall.luci_voip_sip.src="$iface"
-        uci add_list firewall.luci_voip_sip.proto=udp
-        uci add_list firewall.luci_voip_sip.proto=tcp
-        uci set firewall.luci_voip_sip.dest_port=5060
-        uci set firewall.luci_voip_sip.target=ACCEPT
-        uci set firewall.luci_voip_sip.family=ipv4
+        uci set firewall.voip_sip=rule
+        uci set firewall.voip_sip.name=Allow-VoIP-SIP
+        uci set firewall.voip_sip.src="$iface"
+        uci add_list firewall.voip_sip.proto=udp
+        uci add_list firewall.voip_sip.proto=tcp
+        uci set firewall.voip_sip.dest_port=5060
+        uci set firewall.voip_sip.target=ACCEPT
+        uci set firewall.voip_sip.family=ipv4
 
-        uci set firewall.luci_voip_rtp=rule
-        uci set firewall.luci_voip_rtp.name=Allow-VoIP-RTP
-        uci set firewall.luci_voip_rtp.src="$iface"
-        uci set firewall.luci_voip_rtp.proto=udp
-        uci set firewall.luci_voip_rtp.dest_port=10000-20000
-        uci set firewall.luci_voip_rtp.target=ACCEPT
-        uci set firewall.luci_voip_rtp.family=ipv4
+        uci set firewall.voip_rtp=rule
+        uci set firewall.voip_rtp.name=Allow-VoIP-RTP
+        uci set firewall.voip_rtp.src="$iface"
+        uci set firewall.voip_rtp.proto=udp
+        uci set firewall.voip_rtp.dest_port=10000-20000
+        uci set firewall.voip_rtp.target=ACCEPT
+        uci set firewall.voip_rtp.family=ipv4
     fi
 
     uci commit firewall

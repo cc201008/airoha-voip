@@ -76,8 +76,11 @@ restart.  `echo_cancellation` is applied to the PCM engine through
 ```
 
 `/etc/config/voip` is the only schema; legacy `/etc/config/voice` and
-`/etc/config/onu-voice` files are not migrated.  If the `voip.config`
-section is missing, `voip-apply` copies `/usr/share/voip/voip.default`.
+`/etc/config/onu-voice` files are not migrated.  The package installs
+`/etc/config/voip` from `/usr/share/voip/voip.default`, which is the only
+maintained default.  If the file is missing, `voip-apply` restores it from
+the template.  An existing file is not checked for missing fields or other
+damage; a damaged configuration is left for LuCI/UCI or the user to fix.
 Sections:
 
 - `config voip 'config'`: service switch, protocol (`sip` / `ims_sip`),
@@ -96,12 +99,17 @@ Sections:
   `interface=voip`, `ip4table=101`, proto `dhcp`, MTU `1460`, 802.1p
   priority `6`.
 - It creates:
-  - `network.luci_voip_vlan`: 8021q device on the uplink with the
+  - `network.voip_vlan`: 8021q device on the uplink with the
     configured name/VLAN (and optional MAC).
   - `network.<interface>` with `device=<name>`, `proto=dhcp|static`,
-    `ip4table=<table>`, `luci_voip=1`, metric 2100.
-  - `firewall.luci_voip_zone` (input/forward DROP) and rules allowing
+    `ip4table=<table>`, `voip=1`, metric 2100.
+  - `firewall.voip_zone` (input/forward DROP) and rules allowing
     SIP UDP/TCP 5060 and RTP UDP 10000-20000 on the voice interface.
+- Existing managed devices are recognized by the section-name suffix
+  `voip_vlan`, regardless of prefix, so old `network.luci_voip_vlan`
+  sections are cleaned up and replaced.  The old `luci_voip=1` interface
+  marker and `firewall.luci_voip_*` sections are also removed when the
+  configuration is applied.
 - `defaultroute` is not set, so netifd installs the default route into the
   voice policy table only.  netifd generates the policy rules for
   `ip4table`; `voip-apply` does not add a manual `ip rule`.
