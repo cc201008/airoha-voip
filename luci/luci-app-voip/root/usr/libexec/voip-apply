@@ -493,7 +493,20 @@ write_pjsip() {
         done
 
         if [ "$provider" = "1" ]; then
-            reg_uri="sip:$reg_host:$reg_port"
+            case "$reg_host" in
+                *:*)
+                    reg_uri="sip:$reg_host"
+                    ;;
+                *)
+                    # 默认 5060 端口不要写进 Request-URI：湖南电信 IMS 带 :5060
+                    # 会返回 480 "Hllm query failed"
+                    if [ "$reg_port" = "5060" ]; then
+                        reg_uri="sip:$reg_host"
+                    else
+                        reg_uri="sip:$reg_host:$reg_port"
+                    fi
+                    ;;
+            esac
             [ "$reg_eff" != "udp" ] && reg_uri="$reg_uri\;transport=$reg_eff"
             proxy_uri="sip:$out_host:$out_port"
             [ "$out_eff" != "udp" ] && proxy_uri="$proxy_uri\;transport=$out_eff"
@@ -566,7 +579,9 @@ write_pjsip() {
             echo "[provider-identify]"
             echo "type=identify"
             echo "endpoint=provider"
-            for t in "$proxy_host" "$out_host" "$reg_host"; do
+            for t in "$proxy_host" "$out_host" "$reg_host" \
+                     "$(get sip.standby_outbound_server)" \
+                     "$(get sip.standby_proxy_server)"; do
                 [ -n "$t" ] || continue
                 echo "$t" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
                 echo "match=$t"
