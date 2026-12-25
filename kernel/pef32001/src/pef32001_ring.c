@@ -30,7 +30,7 @@ void pef_ring_work(struct work_struct *work)
 	}
 
 	slic->ring_on = on;
-	ret = pef_opmode_set(slic, on ? DXS_OPMODE_RING : DXS_OPMODE_DISCONNECT);
+	ret = pef_opmode_set(slic, on ? DXS_OPMODE_RING : DXS_OPMODE_ACTIVE);
 	if (ret)
 		dev_warn(slic->dev, "PEF32001 ring %s failed: %d\n",
 			 on ? "on" : "off", ret);
